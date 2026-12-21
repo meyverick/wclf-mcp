@@ -1,0 +1,12 @@
+# Full machine-readable dependency-funding ledger (parity with wowf-mcp / foreverdb-mcp).
+# deps-sha256: 5763ad3b95f0d1a4c9d6b07e5e1051fd6d3ea65a4f870e0e184b5ccafdeebf1c
+github: [meyverick]
+thanks_dev: u/gh/meyverick
+custom:
+  - "https://github.com/sponsors/meyverick"
+  - "https://thanks.dev/u/gh/meyverick"
+  - "https://opencollective.com/biome"
+  - "https://github.com/sponsors/modelcontextprotocol"
+  - "https://github.com/sponsors/DefinitelyTyped"
+  - "https://github.com/sponsors/microsoft"
+  - "https://github.com/sponsors/colinhacks"

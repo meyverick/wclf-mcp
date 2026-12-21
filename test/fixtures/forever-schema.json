@@ -1,0 +1,951 @@
+{
+  "queryType": "Query",
+  "types": [
+    {
+      "kind": "OBJECT",
+      "name": "Bracket",
+      "fields": ["min", "max", "bucket", "type"]
+    },
+    {
+      "kind": "SCALAR",
+      "name": "Float"
+    },
+    {
+      "kind": "SCALAR",
+      "name": "String"
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Character",
+      "fields": [
+        "canonicalID",
+        "claimed",
+        "classID",
+        "encounterRankings",
+        "faction",
+        "gameData",
+        "guildRank",
+        "guilds",
+        "hidden",
+        "id",
+        "level",
+        "name",
+        "recentReports",
+        "server",
+        "zoneRankings"
+      ]
+    },
+    {
+      "kind": "SCALAR",
+      "name": "Int"
+    },
+    {
+      "kind": "SCALAR",
+      "name": "Boolean"
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GuildAttendancePagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ServerPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GuildPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "CharacterPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "CharacterData",
+      "fields": ["character", "characters"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "CharacterRankingMetricType",
+      "enumValues": [
+        "bosscdps",
+        "bossdps",
+        "bossndps",
+        "bossrdps",
+        "default",
+        "dps",
+        "hps",
+        "krsi",
+        "playerscore",
+        "playerspeed",
+        "cdps",
+        "ndps",
+        "rdps",
+        "tankhps",
+        "wdps",
+        "healercombineddps",
+        "healercombinedbossdps",
+        "healercombinedcdps",
+        "healercombinedbosscdps",
+        "healercombinedndps",
+        "healercombinedbossndps",
+        "healercombinedrdps",
+        "healercombinedbossrdps",
+        "tankcombineddps",
+        "tankcombinedbossdps",
+        "tankcombinedcdps",
+        "tankcombinedbosscdps",
+        "tankcombinedndps",
+        "tankcombinedbossndps",
+        "tankcombinedrdps",
+        "tankcombinedbossrdps"
+      ]
+    },
+    {
+      "kind": "ENUM",
+      "name": "CharacterPageRankingMetricType",
+      "enumValues": [
+        "bosscdps",
+        "bossdps",
+        "bossndps",
+        "bossrdps",
+        "default",
+        "dps",
+        "hps",
+        "krsi",
+        "playerscore",
+        "playerspeed",
+        "cdps",
+        "ndps",
+        "rdps",
+        "tankhps",
+        "wdps",
+        "healercombineddps",
+        "healercombinedbossdps",
+        "healercombinedcdps",
+        "healercombinedbosscdps",
+        "healercombinedndps",
+        "healercombinedbossndps",
+        "healercombinedrdps",
+        "healercombinedbossrdps",
+        "tankcombineddps",
+        "tankcombinedbossdps",
+        "tankcombinedcdps",
+        "tankcombinedbosscdps",
+        "tankcombinedndps",
+        "tankcombinedbossndps",
+        "tankcombinedrdps",
+        "tankcombinedbossrdps",
+        "points_and_damage",
+        "points_and_healing"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Difficulty",
+      "fields": ["id", "name", "sizes"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Encounter",
+      "fields": ["id", "name", "characterRankings", "fightRankings", "zone", "journalID"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "EncounterPhases",
+      "fields": ["encounterID", "separatesWipes", "phases"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "EventDataType",
+      "enumValues": [
+        "All",
+        "Buffs",
+        "Casts",
+        "CombatantInfo",
+        "DamageDone",
+        "DamageTaken",
+        "Deaths",
+        "Debuffs",
+        "Dispels",
+        "Healing",
+        "Interrupts",
+        "Resources",
+        "Summons",
+        "Threat"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Expansion",
+      "fields": ["id", "name", "zones"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "ExternalBuffRankFilter",
+      "enumValues": ["Any", "Require", "Exclude"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "FightRankingMetricType",
+      "enumValues": ["default", "execution", "feats", "score", "speed", "progress"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameAbility",
+      "fields": ["id", "icon", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameAchievement",
+      "fields": ["id", "icon", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameAffix",
+      "fields": ["id", "icon", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameClass",
+      "fields": ["id", "name", "slug", "specs"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameData",
+      "fields": [
+        "abilities",
+        "ability",
+        "achievement",
+        "achievements",
+        "class",
+        "classes",
+        "enchant",
+        "enchants",
+        "factions",
+        "item",
+        "item_set",
+        "item_sets",
+        "items",
+        "map",
+        "maps",
+        "npc",
+        "npcs",
+        "zone",
+        "zones"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameAbilityPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameAchievementPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameEnchantPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameItemSetPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameItemPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameMapPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameNPCPagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameZonePagination",
+      "fields": [
+        "data",
+        "total",
+        "per_page",
+        "current_page",
+        "from",
+        "to",
+        "last_page",
+        "has_more_pages"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameEnchant",
+      "fields": ["id", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameFaction",
+      "fields": ["id", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameItem",
+      "fields": ["id", "icon", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameItemSet",
+      "fields": ["id", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameMap",
+      "fields": ["id", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameNPC",
+      "fields": ["id", "name"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameSpec",
+      "fields": ["id", "class", "name", "slug"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GameZone",
+      "fields": ["id", "name"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "GraphDataType",
+      "enumValues": [
+        "Summary",
+        "Buffs",
+        "Casts",
+        "DamageDone",
+        "DamageTaken",
+        "Deaths",
+        "Debuffs",
+        "Dispels",
+        "Healing",
+        "Interrupts",
+        "Resources",
+        "Summons",
+        "Survivability",
+        "Threat"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Guild",
+      "fields": [
+        "attendance",
+        "competitionMode",
+        "description",
+        "faction",
+        "id",
+        "name",
+        "server",
+        "stealthMode",
+        "tags",
+        "members",
+        "currentUserRank",
+        "zoneRanking",
+        "type",
+        "parentGuild",
+        "teams"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GuildAttendance",
+      "fields": ["code", "players", "startTime", "zone"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GuildData",
+      "fields": ["guild", "guilds"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GuildTag",
+      "fields": ["id", "guild", "name"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "GuildRank",
+      "enumValues": ["NonMember", "Applicant", "Recruit", "Member", "Officer", "GuildMaster"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "GuildZoneRankings",
+      "fields": ["progress", "speed", "completeRaidSpeed"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "HardModeLevelRankFilter",
+      "enumValues": [
+        "Any",
+        "Highest",
+        "NormalMode",
+        "Level0",
+        "Level1",
+        "Level2",
+        "Level3",
+        "Level4"
+      ]
+    },
+    {
+      "kind": "ENUM",
+      "name": "HostilityType",
+      "enumValues": ["Friendlies", "Enemies"]
+    },
+    {
+      "kind": "SCALAR",
+      "name": "JSON"
+    },
+    {
+      "kind": "ENUM",
+      "name": "KillType",
+      "enumValues": ["All", "Encounters", "Kills", "Trash", "Wipes"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "LeaderboardRank",
+      "enumValues": ["Any", "LogsOnly"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Partition",
+      "fields": ["id", "name", "compactName", "default"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "PhaseTransition",
+      "fields": ["id", "startTime"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "PhaseMetadata",
+      "fields": ["id", "name", "isIntermission"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "PlayerAttendance",
+      "fields": ["name", "type", "presence"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ProgressRaceData",
+      "fields": ["progressRace", "detailedComposition"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Rank",
+      "fields": ["number", "percentile", "color"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "RankingCompareType",
+      "enumValues": ["Rankings", "Parses"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "RankingTimeframeType",
+      "enumValues": ["Today", "Historical"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "RateLimitData",
+      "fields": [
+        "limitPerHour",
+        "pointsSpentThisHour",
+        "pointsResetIn",
+        "currentRequest",
+        "databaseLimitPerHour",
+        "databasePointsSpentThisHour",
+        "userHasRemainingPoints",
+        "userPointsResetIn"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Region",
+      "fields": ["id", "compactName", "name", "slug", "subregions", "servers"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "WorldRegionServerRankPositions",
+      "fields": ["worldRank", "regionRank", "serverRank"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Report",
+      "fields": [
+        "code",
+        "endTime",
+        "events",
+        "exportedSegments",
+        "fights",
+        "graph",
+        "guild",
+        "guildTag",
+        "owner",
+        "masterData",
+        "playerDetails",
+        "rankedCharacters",
+        "rankings",
+        "region",
+        "revision",
+        "segments",
+        "startTime",
+        "table",
+        "title",
+        "visibility",
+        "zone",
+        "archiveStatus",
+        "phases"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportAbility",
+      "fields": ["gameID", "icon", "name", "type"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportActor",
+      "fields": ["gameID", "icon", "id", "name", "petOwner", "server", "subType", "type"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportData",
+      "fields": ["report", "reports"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportDungeonPull",
+      "fields": [
+        "boundingBox",
+        "encounterID",
+        "endTime",
+        "enemyNPCs",
+        "id",
+        "kill",
+        "maps",
+        "name",
+        "startTime",
+        "x",
+        "y"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportDungeonPullNPC",
+      "fields": [
+        "id",
+        "gameID",
+        "minimumInstanceID",
+        "maximumInstanceID",
+        "minimumInstanceGroupID",
+        "maximumInstanceGroupID"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportEventPaginator",
+      "fields": ["data", "nextPageTimestamp"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportFight",
+      "fields": [
+        "averageItemLevel",
+        "bossPercentage",
+        "boundingBox",
+        "classicSeasonID",
+        "completeRaid",
+        "countReached",
+        "countRequired",
+        "difficulty",
+        "dungeonPulls",
+        "encounterID",
+        "endTime",
+        "enemyNPCs",
+        "enemyPets",
+        "enemyPlayers",
+        "fightPercentage",
+        "friendlyItemLevels",
+        "friendlyNPCs",
+        "friendlyPets",
+        "friendlyPlayers",
+        "friendlySpecs",
+        "gameZone",
+        "hardModeLevel",
+        "id",
+        "inProgress",
+        "keystoneAffixes",
+        "keystoneBonus",
+        "keystoneLevel",
+        "keystoneTime",
+        "kill",
+        "lastPhase",
+        "lastPhaseAsAbsoluteIndex",
+        "lastPhaseIsIntermission",
+        "layer",
+        "maps",
+        "name",
+        "npcCountMap",
+        "originalEncounterID",
+        "phaseTransitions",
+        "rating",
+        "size",
+        "startTime",
+        "talentImportCode",
+        "wipeCalledTime"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportFightNPC",
+      "fields": ["gameID", "id", "instanceCount", "groupCount", "petOwner"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportMap",
+      "fields": ["id"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportMapBoundingBox",
+      "fields": ["minX", "maxX", "minY", "maxY"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportMasterData",
+      "fields": ["logVersion", "gameVersion", "lang", "abilities", "actors"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "ReportRankingMetricType",
+      "enumValues": [
+        "bosscdps",
+        "bossdps",
+        "bossndps",
+        "bossrdps",
+        "default",
+        "dps",
+        "hps",
+        "krsi",
+        "playerscore",
+        "playerspeed",
+        "cdps",
+        "ndps",
+        "rdps",
+        "tankhps",
+        "wdps"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportArchiveStatus",
+      "fields": ["isArchived", "isAccessible", "archiveDate"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "RoleType",
+      "enumValues": ["Any", "DPS", "Healer", "Tank"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Server",
+      "fields": [
+        "id",
+        "name",
+        "normalizedName",
+        "slug",
+        "region",
+        "subregion",
+        "guilds",
+        "characters",
+        "blizzardID",
+        "connectedRealmID",
+        "seasonID"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Subregion",
+      "fields": ["id", "name", "region", "servers"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "SubscriptionStatus",
+      "enumValues": [
+        "Silver",
+        "Gold",
+        "Platinum",
+        "LegacySilver",
+        "LegacyGold",
+        "LegacyPlatinum",
+        "AlchemicalSociety"
+      ]
+    },
+    {
+      "kind": "ENUM",
+      "name": "TableDataType",
+      "enumValues": [
+        "Summary",
+        "Buffs",
+        "Casts",
+        "DamageDone",
+        "DamageTaken",
+        "Deaths",
+        "Debuffs",
+        "Dispels",
+        "Healing",
+        "Interrupts",
+        "Resources",
+        "Summons",
+        "Survivability",
+        "Threat"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "User",
+      "fields": ["id", "name", "avatar", "guilds", "characters", "battleTag"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "UserData",
+      "fields": ["user", "currentUser"]
+    },
+    {
+      "kind": "ENUM",
+      "name": "ViewType",
+      "enumValues": ["Default", "Ability", "Source", "Target"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "WorldData",
+      "fields": [
+        "encounter",
+        "expansion",
+        "expansions",
+        "region",
+        "regions",
+        "server",
+        "subregion",
+        "zone",
+        "zones"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Zone",
+      "fields": [
+        "id",
+        "brackets",
+        "difficulties",
+        "encounters",
+        "expansion",
+        "frozen",
+        "name",
+        "partitions"
+      ]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportComponentData",
+      "fields": ["list", "get", "evaluateScript"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportComponentMutation",
+      "fields": ["create", "upsert", "updateContents", "setDeletionProtected", "delete"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportComponent",
+      "fields": ["key", "name", "label", "selectors", "deletionProtected", "contents", "evaluate"]
+    },
+    {
+      "kind": "INPUT_OBJECT",
+      "name": "ReportComponentFilter"
+    },
+    {
+      "kind": "INPUT_OBJECT",
+      "name": "ReportComponentRangeFilter"
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportComponentResult",
+      "fields": ["output", "logs", "error"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "ReportComponentSelector",
+      "fields": [
+        "surface",
+        "areaId",
+        "seasonId",
+        "encounterId",
+        "className",
+        "specName",
+        "difficultyId"
+      ]
+    },
+    {
+      "kind": "INPUT_OBJECT",
+      "name": "ReportComponentSelectorInput"
+    },
+    {
+      "kind": "ENUM",
+      "name": "ReportComponentSelectorSurface",
+      "enumValues": ["report", "video"]
+    },
+    {
+      "kind": "OBJECT",
+      "name": "Query",
+      "fields": [
+        "characterData",
+        "gameData",
+        "guildData",
+        "progressRaceData",
+        "rateLimitData",
+        "reportData",
+        "userData",
+        "worldData",
+        "reportComponentData",
+        "systemReportComponentData"
+      ]
+    }
+  ]
+}

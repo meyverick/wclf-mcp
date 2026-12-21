@@ -1,0 +1,52 @@
+{
+  "name": "wclf-mcp",
+  "version": "0.1.0",
+  "description": "Warcraft Logs Forever MCP server (GraphQL v2 API) for AI assistants",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "wow",
+    "world-of-warcraft",
+    "warcraftlogs",
+    "forever"
+  ],
+  "license": "MIT",
+  "author": "meyverick",
+  "homepage": "https://github.com/meyverick/wclf-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/meyverick/wclf-mcp.git"
+  },
+  "bugs": "https://github.com/meyverick/wclf-mcp/issues",
+  "type": "module",
+  "bin": {
+    "wclf": "src/main.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "build": "bun build src/main.ts --target=bun --outdir=dist",
+    "live": "bun test/live/live.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.4",
+    "@types/bun": "^1.3.2",
+    "typescript": "^5.9.3"
+  }
+}
