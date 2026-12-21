@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write # provenance attestation
 
 jobs:
   publish:
@@ -36,5 +37,4 @@ jobs:
           bun test
 
       - name: Publish
-        # Repository is currently private; restore --provenance (and id-token: write) if made public.
-        run: npm publish --access public
+        run: npm publish --provenance --access public
