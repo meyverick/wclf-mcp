@@ -220,8 +220,15 @@ export class Upstream {
 
     const hasErrors = Array.isArray(raw.errors) && raw.errors.length > 0;
     const hasData = raw.data !== undefined && raw.data !== null;
+    const extracted =
+      hasData && req.extractPath && req.extractPath.length > 0
+        ? getByPath(raw.data, req.extractPath)
+        : raw.data;
+    const extractedIsNull =
+      Boolean(req.extractPath && req.extractPath.length > 0) &&
+      (extracted === null || extracted === undefined);
 
-    if (hasErrors && !hasData) {
+    if (hasErrors && (!hasData || extractedIsNull)) {
       const messages = (raw.errors ?? []).map((e) => e.message);
       const code = this.classifyGraphQLErrorCode(messages);
       const hint = hintForGraphQLError(req.tool, messages);
@@ -254,11 +261,6 @@ export class Upstream {
       this.emitTelemetry(req.tool, endpointPath, 200, this.now() - startMs, cacheOutcome);
       return envelope;
     }
-
-    const extracted =
-      req.extractPath && req.extractPath.length > 0
-        ? getByPath(raw.data, req.extractPath)
-        : raw.data;
 
     if (extracted === null || extracted === undefined) {
       this.emitTelemetry(req.tool, endpointPath, "not_found", this.now() - startMs, cacheOutcome);

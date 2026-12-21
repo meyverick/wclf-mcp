@@ -288,4 +288,88 @@ describe("Upstream", () => {
       expect(we.hint).toContain("roleplay-pvp");
     }
   });
+
+  test("field-level GraphQL error with null extracted node throws graphql_error with hint", async () => {
+    const upstream = makeUpstream(
+      () =>
+        new Response(
+          JSON.stringify({
+            data: { reportData: { report: null } },
+            errors: [{ message: "You do not have permission to view this report." }],
+          }),
+          { status: 200 },
+        ),
+    );
+
+    try {
+      await upstream.execute({
+        tool: "wclf_report",
+        query: "{ reportData { report { code } } }",
+        extractPath: ["reportData", "report"],
+        cacheTier: "live",
+      });
+      throw new Error("should throw");
+    } catch (err) {
+      const we = err as WclfError;
+      expect(we.code).toBe("graphql_error");
+      expect(we.hint).toContain("WCL_USER_TOKEN");
+    }
+  });
+
+  test("persistent 401 after app-token refresh throws unauthorized", async () => {
+    let calls = 0;
+    const upstream = makeUpstream(() => {
+      calls += 1;
+      return new Response("Unauthorized", { status: 401 });
+    });
+
+    await expect(
+      upstream.execute({ tool: "wclf_world", query: "{ ok }", cacheTier: "none" }),
+    ).rejects.toMatchObject({ code: "unauthorized", status: 401 });
+    expect(calls).toBe(2);
+  });
+
+  test("timeout and network errors map to structured codes without leaking secrets", async () => {
+    const timeoutUpstream = makeUpstream(() => {
+      const err = new Error("Aborted");
+      err.name = "TimeoutError";
+      throw err;
+    });
+    await expect(
+      timeoutUpstream.execute({ tool: "wclf_world", query: "{ ok }", cacheTier: "none" }),
+    ).rejects.toMatchObject({ code: "timeout" });
+
+    const netUpstream = makeUpstream(() => {
+      throw new Error("ECONNREFUSED SECRET_CLIENT_VALUE");
+    });
+    try {
+      await netUpstream.execute({ tool: "wclf_world", query: "{ ok }", cacheTier: "none" });
+      throw new Error("should throw");
+    } catch (err) {
+      const we = err as WclfError;
+      expect(we.code).toBe("network");
+      expect(we.message).not.toContain("SECRET_CLIENT_VALUE");
+    }
+  });
+
+  test("Database point exhaustion GraphQL error carries DB-points hint", async () => {
+    const upstream = makeUpstream(
+      () =>
+        new Response(
+          JSON.stringify({
+            data: null,
+            errors: [{ message: "You have exceeded your database point limit for this hour." }],
+          }),
+          { status: 200 },
+        ),
+    );
+    try {
+      await upstream.execute({ tool: "wclf_reports", query: "{ x }", cacheTier: "dynamic" });
+      throw new Error("should throw");
+    } catch (err) {
+      const we = err as WclfError;
+      expect(we.code).toBe("rate_limit");
+      expect(we.hint).toContain("databaseLimitPerHour");
+    }
+  });
 });

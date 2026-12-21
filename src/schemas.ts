@@ -335,6 +335,16 @@ export const CharacterInputSchema = z
         message: "section 'encounter_rankings' requires encounter_id.",
       });
     }
+    if (
+      val.section === "encounter_rankings" &&
+      val.metric !== undefined &&
+      !(CHARACTER_RANKING_METRICS as readonly string[]).includes(val.metric)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: `metric '${val.metric}' is not valid for section 'encounter_rankings' (use CharacterRankingMetricType).`,
+      });
+    }
   });
 
 export const GuildInputSchema = z
@@ -423,6 +433,26 @@ export const WorldInputSchema = z
       ctx.addIssue({
         code: "custom",
         message: `resource '${val.resource}' requires encounter_id.`,
+      });
+    }
+    if (
+      val.resource === "character_rankings" &&
+      val.metric !== undefined &&
+      !(CHARACTER_RANKING_METRICS as readonly string[]).includes(val.metric)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: `metric '${val.metric}' is not valid for resource 'character_rankings' (use CharacterRankingMetricType).`,
+      });
+    }
+    if (
+      val.resource === "fight_rankings" &&
+      val.metric !== undefined &&
+      !(FIGHT_RANKING_METRICS as readonly string[]).includes(val.metric)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: `metric '${val.metric}' is not valid for resource 'fight_rankings' (use FightRankingMetricType).`,
       });
     }
   });

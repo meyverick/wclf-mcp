@@ -87,8 +87,14 @@ export function createServer(upstream: Upstream): McpServer {
     },
     (args) =>
       wrap(upstream, async () => {
-        const parsed = StatusInputSchema.parse(args);
-        if (parsed.live) {
+        const checked = StatusInputSchema.safeParse(args);
+        if (!checked.success) {
+          throw new WclfError({
+            code: "validation",
+            message: checked.error.issues.map((i) => i.message).join("; "),
+          });
+        }
+        if (checked.data.live) {
           await upstream.execute({
             tool: "wclf_status",
             query: RATE_LIMIT_QUERY,
@@ -379,7 +385,7 @@ export function createServer(upstream: Upstream): McpServer {
           query: guarded.query,
           variables: checked.data.variables,
           operationName: guarded.operationName,
-          cacheTier: "dynamic",
+          cacheTier: guarded.usesUncachedRoot ? "none" : "dynamic",
           useUserAuth: checked.data.use_user_auth,
           onlySpendUserPoints: checked.data.only_spend_user_points,
           rawEnvelope: true,

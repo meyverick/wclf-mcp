@@ -73,4 +73,121 @@ describe("Forever GraphQL schema contract", () => {
       expect(fields.has(rootField)).toBe(true);
     }
   });
+
+  test("child fields queried by curated builders exist on their Forever schema types", () => {
+    const childChecks: Array<[string, string[]]> = [
+      ["ReportData", ["report", "reports"]],
+      [
+        "Report",
+        [
+          "code",
+          "title",
+          "startTime",
+          "endTime",
+          "visibility",
+          "revision",
+          "segments",
+          "exportedSegments",
+          "fights",
+          "masterData",
+          "playerDetails",
+          "phases",
+          "archiveStatus",
+          "rankedCharacters",
+          "table",
+          "events",
+          "graph",
+          "rankings",
+        ],
+      ],
+      ["ReportEventPaginator", ["data", "nextPageTimestamp"]],
+      ["CharacterData", ["character"]],
+      [
+        "Character",
+        [
+          "id",
+          "canonicalID",
+          "name",
+          "classID",
+          "level",
+          "hidden",
+          "guildRank",
+          "faction",
+          "server",
+          "guilds",
+          "encounterRankings",
+          "zoneRankings",
+          "recentReports",
+          "gameData",
+        ],
+      ],
+      ["GuildData", ["guild", "guilds"]],
+      [
+        "Guild",
+        [
+          "id",
+          "name",
+          "description",
+          "type",
+          "competitionMode",
+          "stealthMode",
+          "faction",
+          "server",
+          "tags",
+          "teams",
+          "members",
+          "attendance",
+          "zoneRanking",
+        ],
+      ],
+      ["WorldData", ["expansions", "regions", "subregion", "server", "zones", "zone", "encounter"]],
+      ["Encounter", ["id", "name", "journalID", "characterRankings", "fightRankings", "zone"]],
+      [
+        "GameData",
+        [
+          "classes",
+          "class",
+          "factions",
+          "abilities",
+          "ability",
+          "items",
+          "item",
+          "item_sets",
+          "item_set",
+          "enchants",
+          "enchant",
+          "achievements",
+          "achievement",
+          "maps",
+          "map",
+          "npcs",
+          "npc",
+          "zones",
+          "zone",
+        ],
+      ],
+      ["UserData", ["currentUser", "user"]],
+      [
+        "RateLimitData",
+        [
+          "limitPerHour",
+          "pointsSpentThisHour",
+          "pointsResetIn",
+          "databaseLimitPerHour",
+          "databasePointsSpentThisHour",
+          "userHasRemainingPoints",
+          "userPointsResetIn",
+        ],
+      ],
+    ];
+
+    for (const [typeName, expectedFields] of childChecks) {
+      const schemaType = typeMap.get(typeName);
+      expect(schemaType).toBeDefined();
+      const fieldSet = new Set(schemaType?.fields ?? []);
+      for (const f of expectedFields) {
+        expect(fieldSet.has(f)).toBe(true);
+      }
+    }
+  });
 });

@@ -3,7 +3,10 @@ import { WclfError } from "./errors.ts";
 export interface GuardedQuery {
   query: string;
   operationName?: string;
+  usesUncachedRoot: boolean;
 }
+
+const UNCACHED_ROOT_PATTERN = /\b(rateLimitData|userData)\b/;
 
 interface TopLevelOp {
   kind: "query" | "mutation" | "subscription" | "shorthand";
@@ -245,5 +248,6 @@ export function guardReadOnlyGraphQL(
   return {
     query,
     ...(options.operationName ? { operationName: options.operationName } : {}),
+    usesUncachedRoot: UNCACHED_ROOT_PATTERN.test(cleaned),
   };
 }

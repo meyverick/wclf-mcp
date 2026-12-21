@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { FOREVER_HOST } from "../src/config.ts";
 import { TOOL_DESCRIPTIONS } from "../src/descriptions.ts";
 import {
@@ -34,7 +36,7 @@ import {
   WORLD_RESOURCES,
   WorldInputSchema,
 } from "../src/schemas.ts";
-import { READ_ONLY_ANNOTATIONS, TOOL_NAMES } from "../src/server.ts";
+import { createServer, READ_ONLY_ANNOTATIONS, TOOL_NAMES } from "../src/server.ts";
 import { Upstream } from "../src/upstream.ts";
 
 describe("Schema validation and tool builders", () => {
@@ -215,5 +217,145 @@ describe("Schema validation and tool builders", () => {
     };
     expect(search.count).toBeGreaterThanOrEqual(1);
     expect(calls).toBe(1); // Cached for session!
+  });
+
+  test("character encounter_rankings and world rankings validate matching metric enums", () => {
+    expect(
+      CharacterInputSchema.safeParse({
+        id: 1,
+        section: "encounter_rankings",
+        encounter_id: 100,
+        metric: "points_and_damage",
+      }).success,
+    ).toBe(false);
+    expect(
+      CharacterInputSchema.safeParse({
+        id: 1,
+        section: "encounter_rankings",
+        encounter_id: 100,
+        metric: "dps",
+      }).success,
+    ).toBe(true);
+    expect(
+      WorldInputSchema.safeParse({
+        resource: "character_rankings",
+        encounter_id: 100,
+        metric: "invalid_metric",
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldInputSchema.safeParse({
+        resource: "fight_rankings",
+        encounter_id: 100,
+        metric: "speed",
+      }).success,
+    ).toBe(true);
+  });
+
+  test("curated query builder attaches @onlySpendUserPoints when requested", () => {
+    const req = buildReportTableRequest(
+      ReportTableInputSchema.parse({
+        code: "ABC",
+        data_type: "DamageDone",
+        only_spend_user_points: true,
+      }),
+    );
+    expect(req.query).toContain("@onlySpendUserPoints");
+    expect(req.onlySpendUserPoints).toBe(true);
+  });
+
+  test("createServer handles wclf_status validation, live refresh, wclf_user missing token, and uncached wclf_graphql", async () => {
+    let gqlCalls = 0;
+    const upstream = new Upstream({
+      config: {
+        clientId: "cid",
+        clientSecret: "csecret",
+        userToken: undefined,
+        baseUrl: FOREVER_HOST,
+        oauthUrl: `${FOREVER_HOST}/oauth/token`,
+      },
+      log: () => {},
+      fetchImpl: async (input) => {
+        const url = input.toString();
+        if (url.endsWith("/oauth/token")) {
+          return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), {
+            status: 200,
+          });
+        }
+        gqlCalls += 1;
+        return new Response(
+          JSON.stringify({
+            data: {
+              rateLimitData: {
+                limitPerHour: 1000,
+                pointsSpentThisHour: gqlCalls,
+                pointsResetIn: 3500,
+                databaseLimitPerHour: 250,
+                databasePointsSpentThisHour: 0,
+                userHasRemainingPoints: null,
+                userPointsResetIn: null,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const server = createServer(upstream);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      // Local status makes 0 calls
+      const s0 = await client.callTool({ name: "wclf_status", arguments: {} });
+      expect(gqlCalls).toBe(0);
+      expect(s0.isError).toBeFalsy();
+
+      // Invalid status arg is rejected by MCP SDK schema validation before reaching upstream
+      const sBad = await client.callTool({ name: "wclf_status", arguments: { live: "yes" } });
+      expect(sBad.isError).toBe(true);
+      const sBadText = (sBad.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(sBadText).toContain("Invalid arguments");
+      expect(gqlCalls).toBe(0);
+
+      // Live status hits upstream
+      const sLive = await client.callTool({ name: "wclf_status", arguments: { live: true } });
+      expect(gqlCalls).toBe(1);
+      const sLiveText = (sLive.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(sLiveText).rate_limit.limitPerHour).toBe(1000);
+
+      // wclf_user current without token returns user_token_missing with 0 extra fetches
+      const uRes = await client.callTool({ name: "wclf_user", arguments: { section: "current" } });
+      expect(uRes.isError).toBe(true);
+      const uText = (uRes.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(uText).error.code).toBe("user_token_missing");
+      expect(gqlCalls).toBe(1);
+
+      // wclf_graphql touching rateLimitData bypasses cache every time
+      await client.callTool({
+        name: "wclf_graphql",
+        arguments: { query: "{ rateLimitData { limitPerHour } }" },
+      });
+      await client.callTool({
+        name: "wclf_graphql",
+        arguments: { query: "{ rateLimitData { limitPerHour } }" },
+      });
+      expect(gqlCalls).toBe(3);
+
+      // wclf_graphql mutation is blocked locally with validation error
+      const mRes = await client.callTool({
+        name: "wclf_graphql",
+        arguments: { query: "mutation { doBadThing }" },
+      });
+      expect(mRes.isError).toBe(true);
+      const mText = (mRes.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(mText).error.code).toBe("validation");
+      expect(gqlCalls).toBe(3);
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });

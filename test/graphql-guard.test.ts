@@ -61,4 +61,14 @@ describe("guardReadOnlyGraphQL", () => {
     });
     expect(targeted.query).toContain("query B @onlySpendUserPoints {");
   });
+
+  test("flags rateLimitData and userData root fields as uncached", () => {
+    expect(guardReadOnlyGraphQL("{ rateLimitData { limitPerHour } }").usesUncachedRoot).toBe(true);
+    expect(guardReadOnlyGraphQL("{ userData { currentUser { id } } }").usesUncachedRoot).toBe(true);
+    expect(guardReadOnlyGraphQL("{ worldData { zones { id } } }").usesUncachedRoot).toBe(false);
+    expect(
+      guardReadOnlyGraphQL("# rateLimitData\n{ worldData { zone(id: 3001) { name } } }")
+        .usesUncachedRoot,
+    ).toBe(false);
+  });
 });
