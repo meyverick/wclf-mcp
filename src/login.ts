@@ -60,6 +60,7 @@ type SettledOutcome =
 
 interface Attempt {
   state: string;
+  startKey: string;
   authorizationUrl: string;
   startUrl: string;
   startRequested: boolean;
@@ -201,11 +202,19 @@ const FAILURE_PAGE = completionPage(
  * Owns the single browser-login attempt: loopback listener, state check, code
  * exchange and outcome delivery. The browser is opened at the local /start
  * page, which redirects to Warcraft Logs, so the server knows when the tab
- * exists. A login() call waits up to 15s for /start to be requested, then up
- * to 5s for the redirect outcome (an outcome at any point, including a
- * redirect from manually opening authorization_url, returns at once), then
- * returns "pending"; the attempt stays open for 5 minutes. A later call made
- * while nobody is waiting reopens the browser at /start (a signed-out user
+ * exists. /start requires the attempt's unguessable key (the URL given to
+ * the opener carries it as ?k=…): a missing or wrong key gets a bare 404
+ * with no redirect target and does not count as the tab having loaded, so
+ * reaching the loopback port alone never reveals the authorization URL or
+ * its state; the key itself never appears in results, pages or logs. A
+ * login() call waits up to 15s for /start to be requested, then up to 5s
+ * for the redirect outcome (an outcome at any point, including a redirect
+ * from manually opening authorization_url, returns at once), then returns
+ * "pending"; the attempt stays open for 5 minutes. A timeout that fires
+ * while a redirect is already being handled does not return "pending":
+ * the call waits for the exchange outcome instead (the exchange carries
+ * its own 15s timeout), while cancellation still ends the wait. A later call
+ * made while nobody is waiting reopens the browser at /start (a signed-out user
  * lands on the Warcraft Logs home page, which drops the first tab) and waits
  * for a fresh /start request; a call made while another is opening or
  * waiting, while a redirect is being handled, or while a settled outcome
@@ -261,9 +270,11 @@ export class LoginManager {
     return `http://127.0.0.1:${this.port}${CALLBACK_PATH}`;
   }
 
-  /** Local start page the browser is opened at (redirects to Warcraft Logs). */
+  /** Local start page the browser is opened at; while an attempt is open, its keyed URL. */
   startUri(): string {
-    return `http://127.0.0.1:${this.listenerPort ?? this.port}${START_PATH}`;
+    return (
+      this.current?.startUrl ?? `http://127.0.0.1:${this.listenerPort ?? this.port}${START_PATH}`
+    );
   }
 
   async login(optionsOrSignal: LoginOptions | AbortSignal = {}): Promise<LoginResult> {
@@ -363,6 +374,13 @@ export class LoginManager {
           });
         }
         if (first.kind === "start-timeout") {
+          // A redirect that already arrived owns the outcome: finish the
+          // exchange (its own timeout bounds it) instead of "pending".
+          if (attempt.callbackHandled) {
+            // `await` (not a bare return) so the finally cleanup does not
+            // remove the abort listener while the helper is still waiting.
+            return await this.waitForOutcome(attempt, aborted);
+          }
           return this.pendingResult(attempt, { tabNeverLoaded: true });
         }
       }
@@ -373,6 +391,14 @@ export class LoginManager {
         aborted.promise.then(() => ({ kind: "cancelled" as const })),
       ]);
       if (second.kind === "outcome") return this.finishOutcome(attempt, second.outcome);
+      // The redirect already arrived and its exchange is still running:
+      // wait for that outcome (bounded by the exchange timeout) rather
+      // than reporting "pending". Cancellation still ends this wait.
+      if (second.kind === "redirect-timeout" && attempt.callbackHandled) {
+        // `await` so the finally cleanup cannot remove the abort listener
+        // from underneath the helper's wait.
+        return await this.waitForOutcome(attempt, aborted);
+      }
       return this.pendingResult(attempt, {
         tabNeverLoaded: !attempt.startRequested && !attempt.callbackHandled,
       });
@@ -380,6 +406,25 @@ export class LoginManager {
       attempt.waiters -= 1;
       aborted.cleanup();
     }
+  }
+
+  /**
+   * Waits for an in-flight exchange to settle — no phase timer, because the
+   * exchange itself times out after 15s. Cancellation still ends the wait
+   * with "pending"; the exchange outcome is collected by a later call.
+   */
+  private async waitForOutcome(
+    attempt: Attempt,
+    aborted: ReturnType<typeof abortWait>,
+  ): Promise<LoginResult> {
+    const result = await Promise.race([
+      attempt.outcomePromise.then((outcome) => ({ kind: "outcome" as const, outcome })),
+      aborted.promise.then(() => ({ kind: "cancelled" as const })),
+    ]);
+    if (result.kind === "outcome") return this.finishOutcome(attempt, result.outcome);
+    return this.pendingResult(attempt, {
+      tabNeverLoaded: !attempt.startRequested && !attempt.callbackHandled,
+    });
   }
 
   private finishOutcome(attempt: Attempt, outcome: SettledOutcome): LoginResult {
@@ -405,6 +450,7 @@ export class LoginManager {
 
   private async startAttempt(): Promise<Attempt> {
     const state = randomBytes(32).toString("hex");
+    const startKey = randomBytes(32).toString("hex");
     const query = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.redirectUri(),
@@ -428,7 +474,7 @@ export class LoginManager {
     server.unref?.();
 
     const startedAtMs = this.now();
-    const startUrl = `http://127.0.0.1:${server.port ?? this.port}${START_PATH}`;
+    const startUrl = `http://127.0.0.1:${server.port ?? this.port}${START_PATH}?k=${startKey}`;
     let resolveStart: () => void = () => {};
     const startPromise = new Promise<void>((resolve) => {
       resolveStart = resolve;
@@ -439,6 +485,7 @@ export class LoginManager {
     });
     const attempt: Attempt = {
       state,
+      startKey,
       authorizationUrl,
       startUrl,
       startRequested: false,
@@ -497,6 +544,13 @@ export class LoginManager {
     // `opening` stays raised until login() registers this call as a waiter.
   }
 
+  private notFoundResponse(): Response {
+    return new Response("Not found.\n", {
+      status: 404,
+      headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+    });
+  }
+
   private alreadyFinishedResponse(): Response {
     return pageResponse(
       409,
@@ -513,8 +567,17 @@ export class LoginManager {
     attempt.resolveStart();
   }
 
-  private handleStart(attempt: Attempt | null): Response {
-    if (!attempt || attempt.settled) {
+  private handleStart(attempt: Attempt | null, url: URL): Response {
+    if (!attempt) {
+      return this.notFoundResponse();
+    }
+    // Only the keyed start URL handed to the opener counts as the tab
+    // having loaded or reveals the authorization target; anything else
+    // that can reach this port gets a bare 404.
+    if (url.searchParams.get("k") !== attempt.startKey) {
+      return this.notFoundResponse();
+    }
+    if (attempt.settled) {
       return this.alreadyFinishedResponse();
     }
     this.signalStart(attempt);
@@ -542,13 +605,10 @@ export class LoginManager {
     }
 
     if (url.pathname === START_PATH) {
-      return this.handleStart(attempt);
+      return this.handleStart(attempt, url);
     }
     if (url.pathname !== CALLBACK_PATH) {
-      return new Response("Not found.\n", {
-        status: 404,
-        headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
-      });
+      return this.notFoundResponse();
     }
     return this.handleCallback(attempt, url);
   }

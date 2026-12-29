@@ -143,6 +143,11 @@ describe("wclf_login tool and wclf_status integration", () => {
       expectNoSecrets(loginPending.text);
       expect(openedUrls).toHaveLength(1);
       expect(openedUrls[0]).toContain("/start");
+      const startKey = new URL(openedUrls[0] as string).searchParams.get("k");
+      if (!startKey) throw new Error("opened start URL has no key");
+      expect(startKey).toMatch(/^[0-9a-f]{64}$/);
+      expect(loginPending.text).not.toContain(startKey);
+      expect(pendingParsed.authorization_url).not.toContain(startKey);
       expect(pendingParsed.authorization_url).toBe(authorizationUrls[0]);
 
       const during = JSON.parse((await toolText("wclf_status", {})).text) as Record<

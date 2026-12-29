@@ -52,6 +52,12 @@ function stateOf(authorizationUrl: string): string {
   return state;
 }
 
+function startKeyOf(startUrl: string): string {
+  const key = new URL(startUrl).searchParams.get("k");
+  if (!key) throw new Error("start URL has no key");
+  return key;
+}
+
 async function errorOf(promise: Promise<unknown>): Promise<WclfError> {
   try {
     await promise;
@@ -159,9 +165,21 @@ function makeHarness(
   }
 
   async function startPage(suffix = ""): Promise<Response> {
+    // Default to the keyed start URL given to the opener (manager.startUri()
+    // while the attempt is open); a "?..." suffix is appended as extra params.
+    const key = new URL(manager.startUri()).searchParams.get("k");
+    if (!key) throw new Error("open start URL has no key");
+    let path = `/start?k=${key}`;
+    if (suffix.startsWith("?")) path += `&${suffix.slice(1)}`;
+    else if (suffix.startsWith("&")) path += suffix;
+    else if (suffix) path += suffix;
+    return startPageRaw(path);
+  }
+
+  async function startPageRaw(path: string): Promise<Response> {
     const port = manager.listenerPort;
     if (port === null) throw new Error("login listener is not open");
-    return fetch(`http://127.0.0.1:${port}/start${suffix}`, { redirect: "manual" });
+    return fetch(`http://127.0.0.1:${port}${path}`, { redirect: "manual" });
   }
 
   async function expectPortClosed(port: number): Promise<void> {
@@ -182,6 +200,7 @@ function makeHarness(
     sinkState,
     callback,
     startPage,
+    startPageRaw,
     expectPortClosed,
   };
 }
@@ -247,8 +266,10 @@ describe("LoginManager flow", () => {
       await waitFor(() => h.openedUrls.length === 1, "browser opener");
       const port = h.manager.listenerPort;
       if (port === null) throw new Error("listener port missing");
-      // The opener opens the local /start page, which redirects to Warcraft Logs.
-      expect(h.openedUrls[0]).toBe(`http://127.0.0.1:${port}/start`);
+      // The opener opens the keyed local /start page, which redirects to Warcraft Logs.
+      const startKey = startKeyOf(h.openedUrls[0] as string);
+      expect(startKey).toMatch(/^[0-9a-f]{64}$/);
+      expect(h.openedUrls[0]).toBe(`http://127.0.0.1:${port}/start?k=${startKey}`);
       const authUrl = new URL(h.authorizationUrls[0] as string);
       expect(authUrl.origin + authUrl.pathname).toBe(
         "https://forever.warcraftlogs.com/oauth/authorize",
@@ -257,6 +278,7 @@ describe("LoginManager flow", () => {
       expect(authUrl.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:0/callback");
       expect(authUrl.searchParams.get("response_type")).toBe("code");
       expect(authUrl.searchParams.get("state")).toMatch(/^[0-9a-f]{64}$/);
+      expect(h.authorizationUrls[0]).not.toContain(startKey);
       expect(h.manager.pending).toBe(true);
 
       const page = await h.callback(
@@ -269,6 +291,7 @@ describe("LoginManager flow", () => {
       expect(pageText).toContain("Login successful");
       expect(pageText).toContain("close this tab");
       expect(pageText).toContain("window.close()");
+      expect(pageText).not.toContain(startKey);
       expectNoSecrets(pageText);
 
       const result = await pending;
@@ -298,6 +321,8 @@ describe("LoginManager flow", () => {
       const parsed = JSON.parse(h.logs[0] as string) as Record<string, unknown>;
       expect(parsed.tool).toBe("wclf_login");
       expect(parsed.status).toBe(200);
+      expect(h.logs.join("\n")).not.toContain(startKey);
+      expect(JSON.stringify(result)).not.toContain(startKey);
     } finally {
       h.manager.dispose();
     }
@@ -866,6 +891,8 @@ describe("LoginManager flow", () => {
       expect(second.status).toBe("pending");
       expect(h.openedUrls).toHaveLength(2);
       expect(stateOf(h.authorizationUrls[1] as string)).not.toBe(firstState);
+      expect(startKeyOf(h.openedUrls[1] as string)).toMatch(/^[0-9a-f]{64}$/);
+      expect(startKeyOf(h.openedUrls[1] as string)).not.toBe(startKeyOf(h.openedUrls[0] as string));
       await h.expectPortClosed(firstPort);
     } finally {
       h.manager.dispose();
@@ -1009,6 +1036,7 @@ describe("LoginManager flow", () => {
       expect(authUrl.searchParams.get("state")).toMatch(/^[0-9a-f]{64}$/);
       expect(location).not.toContain("evil.example");
       expect(location).not.toContain("forged");
+      expect(location).not.toContain(startKeyOf(h.openedUrls[0] as string));
 
       const again = await h.startPage();
       expect(again.headers.get("location")).toBe(location);
@@ -1018,6 +1046,237 @@ describe("LoginManager flow", () => {
       expect(page.status).toBe(200);
       await page.text();
       await expect(pending).resolves.toMatchObject({ status: "authenticated" });
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("/start with a missing or wrong key reveals nothing and does not count as the tab having loaded", async () => {
+    const h = makeHarness({ simulateBrowserLoad: false });
+    try {
+      let settled = false;
+      const pendingLogin = h.manager.login().then((result) => {
+        settled = true;
+        return result;
+      });
+      await waitFor(
+        () => h.openedUrls.length === 1 && h.sleepCalls.length === 1,
+        "waiting for /start",
+      );
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS]);
+      const startKey = startKeyOf(h.openedUrls[0] as string);
+      expect(startKey).toMatch(/^[0-9a-f]{64}$/);
+
+      const missing = await h.startPageRaw("/start");
+      expect(missing.status).toBe(404);
+      expect(missing.headers.get("location")).toBeNull();
+      expect(missing.headers.get("cache-control")).toContain("no-store");
+      const missingText = await missing.text();
+      expect(missingText).not.toContain("/oauth/authorize");
+      expect(missingText).not.toContain(startKey);
+
+      const wrong = await h.startPageRaw("/start?k=wrong-key-value&state=forged");
+      expect(wrong.status).toBe(404);
+      expect(wrong.headers.get("location")).toBeNull();
+      const wrongText = await wrong.text();
+      expect(wrongText).not.toContain("/oauth/authorize");
+      expect(wrongText).not.toContain("wrong-key-value");
+      expect(wrongText).not.toContain("forged");
+
+      // Neither request counted as the tab having loaded: the call is
+      // still in the 15s phase and has not entered the 5s phase.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS]);
+      expect(settled).toBe(false);
+      expect(h.manager.pending).toBe(true);
+
+      const good = await h.startPage();
+      expect(good.status).toBe(302);
+      const location = good.headers.get("location") ?? "";
+      await good.body?.cancel();
+      const state = stateOf(location);
+      expect(missingText).not.toContain(state);
+      expect(wrongText).not.toContain(state);
+      expect(location).not.toContain(startKey);
+      await waitFor(() => h.sleepCalls.length === 2, "phase 2 after correct /start");
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS, LOGIN_REDIRECT_WAIT_MS]);
+
+      const page = await h.callback(`code=${CODE}&state=${state}`);
+      expect(page.status).toBe(200);
+      expectNoSecrets(await page.text());
+      await expect(pendingLogin).resolves.toMatchObject({ status: "authenticated" });
+      expect(settled).toBe(true);
+      expectNoSecrets(h.logs.join("\n"));
+      expect(h.logs.join("\n")).not.toContain(startKey);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("slow token exchange after the redirect: the 5s timeout waits for the outcome instead of pending", async () => {
+    const gate: { release: ((response: Response) => void) | null } = { release: null };
+    const sleepGates: Array<() => void> = [];
+    const h = makeHarness({
+      sleepImpl: () =>
+        new Promise<void>((resolve) => {
+          sleepGates.push(resolve);
+        }),
+      exchange: () =>
+        new Promise<Response>((resolve) => {
+          gate.release = resolve;
+        }),
+    });
+    try {
+      let settled = false;
+      const pendingLogin = h.manager.login().then((result) => {
+        settled = true;
+        return result;
+      });
+      await waitFor(
+        () => h.openedUrls.length === 1 && h.sleepCalls.length === 1,
+        "5s phase waiting",
+      );
+      expect(h.sleepCalls).toEqual([LOGIN_REDIRECT_WAIT_MS]);
+
+      const callbackPromise = h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
+      await waitFor(() => h.exchangeCalls.length === 1, "exchange started");
+
+      // The 5s phase elapses while the exchange is still running.
+      (sleepGates[0] as () => void)();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      expect(h.sleepCalls).toEqual([LOGIN_REDIRECT_WAIT_MS]);
+      expect(h.manager.pending).toBe(true);
+
+      if (gate.release === null) throw new Error("exchange never started");
+      gate.release(
+        new Response(JSON.stringify({ access_token: NEW_TOKEN, expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      const page = await callbackPromise;
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(pendingLogin).resolves.toMatchObject({ status: "authenticated" });
+      expect(settled).toBe(true);
+      expect(h.sinkState.token).toBe(NEW_TOKEN);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("slow token exchange after the redirect: cancelling during the extended wait returns pending", async () => {
+    const gate: { release: ((response: Response) => void) | null } = { release: null };
+    const sleepGates: Array<() => void> = [];
+    const h = makeHarness({
+      sleepImpl: () =>
+        new Promise<void>((resolve) => {
+          sleepGates.push(resolve);
+        }),
+      exchange: () =>
+        new Promise<Response>((resolve) => {
+          gate.release = resolve;
+        }),
+    });
+    try {
+      const controller = new AbortController();
+      let settled = false;
+      const pendingLogin = h.manager.login({ signal: controller.signal }).then((result) => {
+        settled = true;
+        return result;
+      });
+      await waitFor(
+        () => h.openedUrls.length === 1 && h.sleepCalls.length === 1,
+        "5s phase waiting",
+      );
+      const callbackPromise = h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
+      await waitFor(() => h.exchangeCalls.length === 1, "exchange started");
+      (sleepGates[0] as () => void)();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+
+      controller.abort();
+      const cancelled = await pendingLogin;
+      expect(cancelled.status).toBe("pending");
+      expect(settled).toBe(true);
+      expect(h.manager.pending).toBe(true);
+
+      if (gate.release === null) throw new Error("exchange never started");
+      gate.release(
+        new Response(JSON.stringify({ access_token: NEW_TOKEN, expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      const page = await callbackPromise;
+      expect(page.status).toBe(200);
+      await page.text();
+      expect(h.sinkState.token).toBe(NEW_TOKEN);
+
+      const later = await h.manager.login();
+      expect(later).toMatchObject({ status: "authenticated" });
+      expect(h.openedUrls).toHaveLength(1);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("slow token exchange after a manual redirect: the 15s timeout waits for the outcome instead of pending", async () => {
+    const gate: { release: ((response: Response) => void) | null } = { release: null };
+    const sleepGates: Array<() => void> = [];
+    const h = makeHarness({
+      simulateBrowserLoad: false,
+      sleepImpl: () =>
+        new Promise<void>((resolve) => {
+          sleepGates.push(resolve);
+        }),
+      exchange: () =>
+        new Promise<Response>((resolve) => {
+          gate.release = resolve;
+        }),
+    });
+    try {
+      const first = h.manager.login();
+      await waitFor(() => h.sleepCalls.length === 1, "first waiting for /start");
+      (sleepGates[0] as () => void)();
+      const firstResult = await first;
+      expect(firstResult.status).toBe("pending");
+      if (firstResult.status !== "pending") throw new Error("expected pending");
+
+      let settled = false;
+      const second = h.manager.login().then((result) => {
+        settled = true;
+        return result;
+      });
+      await waitFor(() => h.sleepCalls.length === 2, "second waiting for /start");
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS, LOGIN_START_WAIT_MS]);
+
+      const callbackPromise = h.callback(
+        `code=${CODE}&state=${stateOf(firstResult.authorization_url)}`,
+      );
+      await waitFor(() => h.exchangeCalls.length === 1, "exchange started");
+      (sleepGates[1] as () => void)();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS, LOGIN_START_WAIT_MS]);
+
+      if (gate.release === null) throw new Error("exchange never started");
+      gate.release(
+        new Response(JSON.stringify({ access_token: NEW_TOKEN, expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      const page = await callbackPromise;
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(second).resolves.toMatchObject({ status: "authenticated" });
+      expect(settled).toBe(true);
     } finally {
       h.manager.dispose();
     }
