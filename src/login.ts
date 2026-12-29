@@ -5,7 +5,11 @@ import { sanitizeSecrets, WclfError } from "./errors.ts";
 
 export const LOGIN_PORT = 8765;
 export const CALLBACK_PATH = "/callback";
-export const LOGIN_WAIT_MS = 45_000;
+export const START_PATH = "/start";
+/** How long a login() call waits for the browser to request /start. */
+export const LOGIN_START_WAIT_MS = 15_000;
+/** How long a login() call waits for the outcome after /start was requested. */
+export const LOGIN_REDIRECT_WAIT_MS = 5_000;
 export const LOGIN_ATTEMPT_TTL_MS = 300_000;
 
 const EXCHANGE_TIMEOUT_MS = 15_000;
@@ -44,6 +48,11 @@ export type LoginResult =
   | { status: "authenticated"; expires_at: string | null }
   | { status: "pending"; authorization_url: string; note: string };
 
+export interface LoginOptions {
+  /** MCP cancellation: aborting stops this call waiting (the attempt stays open). */
+  signal?: AbortSignal;
+}
+
 type SettledOutcome =
   | { kind: "authenticated"; expiresAt: string | null }
   | { kind: "failed"; error: WclfError }
@@ -52,17 +61,40 @@ type SettledOutcome =
 interface Attempt {
   state: string;
   authorizationUrl: string;
+  startUrl: string;
+  startRequested: boolean;
+  startPromise: Promise<void>;
+  resolveStart: () => void;
   startedAtMs: number;
   expiresAtMs: number;
   server: ReturnType<typeof Bun.serve> | null;
   timer: TimerHandle | null;
   callbackHandled: boolean;
   browserFailed: boolean;
+  opening: boolean;
+  waiters: number;
   settled: boolean;
   outcome: SettledOutcome | null;
   delivered: boolean;
   resolveOutcome: (outcome: SettledOutcome) => void;
   outcomePromise: Promise<SettledOutcome>;
+}
+
+function abortWait(signal: AbortSignal | undefined): {
+  promise: Promise<void>;
+  cleanup: () => void;
+} {
+  if (!signal) return { promise: new Promise<void>(() => {}), cleanup: () => {} };
+  let onAbort: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    onAbort = resolve;
+    if (signal.aborted) {
+      resolve();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+  return { promise, cleanup: () => signal.removeEventListener("abort", onAbort) };
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -167,12 +199,22 @@ const FAILURE_PAGE = completionPage(
 
 /**
  * Owns the single browser-login attempt: loopback listener, state check, code
- * exchange and outcome delivery. A login() call waits up to 45s for the
- * browser redirect, then returns "pending"; the attempt stays open for
- * 5 minutes and later calls join it or collect its outcome. The token is held
- * in memory only (via setUserToken on the sink) and never logged or returned.
- * Listener and timers are unref'd/cleared so they never keep the server
- * process alive after the MCP client disconnects.
+ * exchange and outcome delivery. The browser is opened at the local /start
+ * page, which redirects to Warcraft Logs, so the server knows when the tab
+ * exists. A login() call waits up to 15s for /start to be requested, then up
+ * to 5s for the redirect outcome (an outcome at any point, including a
+ * redirect from manually opening authorization_url, returns at once), then
+ * returns "pending"; the attempt stays open for 5 minutes. A later call made
+ * while nobody is waiting reopens the browser at /start (a signed-out user
+ * lands on the Warcraft Logs home page, which drops the first tab) and waits
+ * for a fresh /start request; a call made while another is opening or
+ * waiting, while a redirect is being handled, or while a settled outcome
+ * awaits delivery joins/collects instead of opening a second tab. Aborting
+ * the call's signal stops it waiting and stops it counting as a waiter, but
+ * the attempt itself stays open. The token is held in memory only (via
+ * setUserToken on the sink) and never logged or returned. Listener and
+ * timers are unref'd/cleared so they never keep the server process alive
+ * after the MCP client disconnects.
  */
 export class LoginManager {
   private readonly config: Config;
@@ -219,7 +261,14 @@ export class LoginManager {
     return `http://127.0.0.1:${this.port}${CALLBACK_PATH}`;
   }
 
-  async login(): Promise<LoginResult> {
+  /** Local start page the browser is opened at (redirects to Warcraft Logs). */
+  startUri(): string {
+    return `http://127.0.0.1:${this.listenerPort ?? this.port}${START_PATH}`;
+  }
+
+  async login(optionsOrSignal: LoginOptions | AbortSignal = {}): Promise<LoginResult> {
+    const signal =
+      optionsOrSignal instanceof AbortSignal ? optionsOrSignal : optionsOrSignal.signal;
     let attempt = this.current;
 
     if (attempt && !attempt.settled && this.now() >= attempt.expiresAtMs) {
@@ -238,35 +287,106 @@ export class LoginManager {
     }
 
     let startedHere = false;
+    // True while this call owns the `opening` flag: set by starting an
+    // attempt here or by reopening below, and cleared only in the same
+    // synchronous stretch that registers this call as a waiter (or returns
+    // early). Clearing `opening` inside startAttempt/reopenBrowser would
+    // leave an observable idle gap between the opener finishing and this
+    // call resuming, during which a concurrent call could reopen a second
+    // tab; keeping the flag raised across that gap closes it.
+    let openedHere = false;
     if (!attempt) {
       attempt = await this.startAttempt();
       startedHere = true;
+      openedHere = true;
     }
 
     if (attempt.settled && !attempt.delivered) {
       const outcome = attempt.outcome ?? { kind: "expired" as const };
+      attempt.opening = false;
       this.markDelivered(attempt);
       return this.outcomeResult(attempt, outcome);
     }
 
-    // Only the call that started the attempt returns at once when the browser
-    // could not be opened; later calls join and wait on the same attempt.
-    if (startedHere && attempt.browserFailed) {
-      return this.pendingResult(attempt, { browserFailed: true });
+    // A call after a "pending" result, with nobody waiting on the open
+    // attempt, reopens the browser at the same URL/state and then waits as
+    // usual. Calls arriving while another call is opening or waiting, while
+    // a redirect is being handled, or while a settled outcome awaits
+    // delivery never open a second tab. The check and the `opening` flag in
+    // reopenBrowser are set synchronously before any await, so a concurrent
+    // call can only observe `opening` (or `waiters`) already raised.
+    if (!startedHere && this.shouldReopen(attempt)) {
+      await this.reopenBrowser(attempt);
+      openedHere = true;
+      if (attempt.settled && !attempt.delivered) {
+        const outcome = attempt.outcome ?? { kind: "expired" as const };
+        attempt.opening = false;
+        this.markDelivered(attempt);
+        return this.outcomeResult(attempt, outcome);
+      }
     }
 
-    const waited = await Promise.race([
-      attempt.outcomePromise,
-      this.sleepFn(LOGIN_WAIT_MS).then(() => null),
-    ]);
-
-    if (waited === null) {
+    // Only the call that started the attempt returns at once when the browser
+    // could not be opened. A failed reopen deliberately does not return
+    // early: this call falls through and waits, and its pending note reports
+    // that the browser could not be opened (attempt.browserFailed).
+    if (startedHere && attempt.browserFailed) {
+      attempt.opening = false;
       return this.pendingResult(attempt);
     }
+
+    if (openedHere) {
+      attempt.opening = false;
+    }
+    return this.waitForAttempt(attempt, signal);
+  }
+
+  private async waitForAttempt(attempt: Attempt, signal?: AbortSignal): Promise<LoginResult> {
+    attempt.waiters += 1;
+    const aborted = abortWait(signal);
+    try {
+      // Phase 1: wait for the browser to load /start (15s). A redirect that
+      // arrives without /start (authorization_url opened by hand) still wins
+      // here via the outcome promise. A call joining after the tab already
+      // loaded the current /start generation skips straight to phase 2.
+      if (!attempt.startRequested && !attempt.callbackHandled) {
+        const first = await Promise.race([
+          attempt.outcomePromise.then((outcome) => ({ kind: "outcome" as const, outcome })),
+          attempt.startPromise.then(() => ({ kind: "started" as const })),
+          this.sleepFn(LOGIN_START_WAIT_MS).then(() => ({ kind: "start-timeout" as const })),
+          aborted.promise.then(() => ({ kind: "cancelled" as const })),
+        ]);
+        if (first.kind === "outcome") return this.finishOutcome(attempt, first.outcome);
+        if (first.kind === "cancelled") {
+          return this.pendingResult(attempt, {
+            tabNeverLoaded: !attempt.startRequested && !attempt.callbackHandled,
+          });
+        }
+        if (first.kind === "start-timeout") {
+          return this.pendingResult(attempt, { tabNeverLoaded: true });
+        }
+      }
+      // Phase 2: the tab exists (or a redirect is being handled); wait 5s.
+      const second = await Promise.race([
+        attempt.outcomePromise.then((outcome) => ({ kind: "outcome" as const, outcome })),
+        this.sleepFn(LOGIN_REDIRECT_WAIT_MS).then(() => ({ kind: "redirect-timeout" as const })),
+        aborted.promise.then(() => ({ kind: "cancelled" as const })),
+      ]);
+      if (second.kind === "outcome") return this.finishOutcome(attempt, second.outcome);
+      return this.pendingResult(attempt, {
+        tabNeverLoaded: !attempt.startRequested && !attempt.callbackHandled,
+      });
+    } finally {
+      attempt.waiters -= 1;
+      aborted.cleanup();
+    }
+  }
+
+  private finishOutcome(attempt: Attempt, outcome: SettledOutcome): LoginResult {
     if (!attempt.delivered) {
       this.markDelivered(attempt);
     }
-    return this.outcomeResult(attempt, waited);
+    return this.outcomeResult(attempt, outcome);
   }
 
   /** Stops any open attempt and its listener/timer. Safe to call repeatedly. */
@@ -298,7 +418,7 @@ export class LoginManager {
       server = Bun.serve({
         hostname: "127.0.0.1",
         port: this.port,
-        fetch: (req) => this.handleCallback(req),
+        fetch: (req) => this.handleRequest(req),
       });
     } catch {
       throw loginFailed(
@@ -308,6 +428,11 @@ export class LoginManager {
     server.unref?.();
 
     const startedAtMs = this.now();
+    const startUrl = `http://127.0.0.1:${server.port ?? this.port}${START_PATH}`;
+    let resolveStart: () => void = () => {};
+    const startPromise = new Promise<void>((resolve) => {
+      resolveStart = resolve;
+    });
     let resolveOutcome: (outcome: SettledOutcome) => void = () => {};
     const outcomePromise = new Promise<SettledOutcome>((resolve) => {
       resolveOutcome = resolve;
@@ -315,12 +440,18 @@ export class LoginManager {
     const attempt: Attempt = {
       state,
       authorizationUrl,
+      startUrl,
+      startRequested: false,
+      startPromise,
+      resolveStart,
       startedAtMs,
       expiresAtMs: startedAtMs + LOGIN_ATTEMPT_TTL_MS,
       server,
       timer: null,
       callbackHandled: false,
       browserFailed: false,
+      opening: true,
+      waiters: 0,
       settled: false,
       outcome: null,
       delivered: false,
@@ -331,14 +462,74 @@ export class LoginManager {
     attempt.timer = this.setTimerFn(() => this.expire(attempt), LOGIN_ATTEMPT_TTL_MS);
 
     try {
-      await this.openBrowser(authorizationUrl);
+      await this.openBrowser(startUrl);
     } catch {
       attempt.browserFailed = true;
     }
+    // `opening` intentionally stays raised: login() clears it only when it
+    // registers itself as a waiter (or returns early), leaving no idle gap.
     return attempt;
   }
 
-  private async handleCallback(req: Request): Promise<Response> {
+  private shouldReopen(attempt: Attempt): boolean {
+    return (
+      !attempt.settled && !attempt.callbackHandled && !attempt.opening && attempt.waiters === 0
+    );
+  }
+
+  private resetStartWait(attempt: Attempt): void {
+    attempt.startRequested = false;
+    attempt.startPromise = new Promise<void>((resolve) => {
+      attempt.resolveStart = resolve;
+    });
+  }
+
+  private async reopenBrowser(attempt: Attempt): Promise<void> {
+    attempt.opening = true;
+    attempt.browserFailed = false;
+    // A reopen needs a fresh /start request before phase 2 applies again.
+    this.resetStartWait(attempt);
+    try {
+      await this.openBrowser(attempt.startUrl);
+    } catch {
+      attempt.browserFailed = true;
+    }
+    // `opening` stays raised until login() registers this call as a waiter.
+  }
+
+  private alreadyFinishedResponse(): Response {
+    return pageResponse(
+      409,
+      completionPage(
+        "Login already finished",
+        "This login attempt has already finished. Please return to your assistant.",
+      ),
+    );
+  }
+
+  private signalStart(attempt: Attempt): void {
+    if (attempt.startRequested) return;
+    attempt.startRequested = true;
+    attempt.resolveStart();
+  }
+
+  private handleStart(attempt: Attempt | null): Response {
+    if (!attempt || attempt.settled) {
+      return this.alreadyFinishedResponse();
+    }
+    this.signalStart(attempt);
+    // Fixed target only: nothing is taken from the /start request itself.
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: attempt.authorizationUrl,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      },
+    });
+  }
+
+  private async handleRequest(req: Request): Promise<Response> {
     const attempt = this.current;
     let url: URL;
     try {
@@ -350,21 +541,21 @@ export class LoginManager {
       });
     }
 
+    if (url.pathname === START_PATH) {
+      return this.handleStart(attempt);
+    }
     if (url.pathname !== CALLBACK_PATH) {
       return new Response("Not found.\n", {
         status: 404,
         headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
       });
     }
+    return this.handleCallback(attempt, url);
+  }
 
+  private async handleCallback(attempt: Attempt | null, url: URL): Promise<Response> {
     if (!attempt || attempt.settled) {
-      return pageResponse(
-        409,
-        completionPage(
-          "Login already finished",
-          "This login attempt has already finished. Please return to your assistant.",
-        ),
-      );
+      return this.alreadyFinishedResponse();
     }
 
     // A missing or wrong state never ends the attempt and never sends a token request.
@@ -544,13 +735,15 @@ export class LoginManager {
 
   private pendingResult(
     attempt: Attempt,
-    options: { browserFailed?: boolean; expired?: boolean } = {},
+    options: { expired?: boolean; tabNeverLoaded?: boolean } = {},
   ): LoginResult {
     const note = options.expired
       ? "This login attempt expired after 5 minutes without a browser response, so its authorization_url is no longer valid. Call wclf_login again to start a new login."
-      : options.browserFailed
-        ? `The browser could not be opened automatically. Ask the user to open authorization_url, authorize there, then call wclf_login again. If the browser shows an error page, the redirect URI ${this.redirectUri()} must be registered on the Warcraft Logs API client.`
-        : `Ask the user to authorize in the browser, then call wclf_login again to check the result. If the browser shows an error page, the redirect URI ${this.redirectUri()} must be registered on the Warcraft Logs API client at https://forever.warcraftlogs.com/api/clients/.`;
+      : attempt.browserFailed
+        ? `The browser could not be opened automatically. Ask the user to open authorization_url, sign in and authorize there, and wait for their answer before calling wclf_login again, because each later call opens a new tab. Landing on the Warcraft Logs home page after signing in is expected, and calling wclf_login again then finishes the login. If the browser shows an error page, the redirect URI ${this.redirectUri()} must be registered on the Warcraft Logs API client.`
+        : options.tabNeverLoaded
+          ? `The browser tab does not seem to have opened. Ask the user to open authorization_url themselves, sign in and authorize there, and wait for their answer before calling wclf_login again, because each later call opens a new tab. Landing on the Warcraft Logs home page after signing in is expected, and calling wclf_login again then finishes the login. If the browser shows an error page, the redirect URI ${this.redirectUri()} must be registered on the Warcraft Logs API client at https://forever.warcraftlogs.com/api/clients/.`
+          : `Ask the user to sign in and authorize in the browser. The tab probably is still waiting for them to sign in and authorize, so wait for their answer before calling wclf_login again, because each later call opens a new tab. Landing on the Warcraft Logs home page after signing in is expected, and calling wclf_login again then finishes the login. If the browser shows an error page, the redirect URI ${this.redirectUri()} must be registered on the Warcraft Logs API client at https://forever.warcraftlogs.com/api/clients/.`;
     return {
       status: "pending",
       authorization_url: attempt.authorizationUrl,

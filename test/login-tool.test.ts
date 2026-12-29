@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { FOREVER_HOST } from "../src/config.ts";
 import { LoginManager } from "../src/login.ts";
 import {
@@ -75,13 +76,18 @@ describe("wclf_login tool and wclf_status integration", () => {
       },
     });
     const openedUrls: string[] = [];
+    const authorizationUrls: string[] = [];
     const manager = new LoginManager({
       config,
       onToken: upstream,
       port: 0,
       now: () => NOW_START,
       sleep: async () => {},
-      openBrowser: (url) => {
+      openBrowser: async (url) => {
+        // Simulate a browser loading the local /start page.
+        const res = await fetch(url, { redirect: "manual" });
+        authorizationUrls.push(res.headers.get("location") ?? "");
+        await res.body?.cancel();
         openedUrls.push(url);
       },
       fetchImpl: async () =>
@@ -136,6 +142,8 @@ describe("wclf_login tool and wclf_status integration", () => {
       expect(typeof pendingParsed.authorization_url).toBe("string");
       expectNoSecrets(loginPending.text);
       expect(openedUrls).toHaveLength(1);
+      expect(openedUrls[0]).toContain("/start");
+      expect(pendingParsed.authorization_url).toBe(authorizationUrls[0]);
 
       const during = JSON.parse((await toolText("wclf_status", {})).text) as Record<
         string,
@@ -147,7 +155,7 @@ describe("wclf_login tool and wclf_status integration", () => {
       const port = manager.listenerPort;
       if (port === null) throw new Error("listener port missing");
       const page = await fetch(
-        `http://127.0.0.1:${port}/callback?code=${CODE}&state=${stateOf(openedUrls[0] as string)}`,
+        `http://127.0.0.1:${port}/callback?code=${CODE}&state=${stateOf(authorizationUrls[0] as string)}`,
       );
       expect(page.status).toBe(200);
       expectNoSecrets(await page.text());
@@ -175,6 +183,76 @@ describe("wclf_login tool and wclf_status integration", () => {
       expect(gqlAuth[gqlAuth.length - 1]).toBe(`Bearer ${NEW_TOKEN}`);
       expect(gqlUrls[gqlUrls.length - 1]).toBe(`${FOREVER_HOST}/api/v2/user`);
       expectNoSecrets(user.text);
+    } finally {
+      manager.dispose();
+      await client.close();
+      await server.close();
+    }
+  });
+
+  test("cancelled wclf_login through the MCP client stops counting as a waiter; next call reopens", async () => {
+    const config = {
+      clientId: "test-client-id",
+      clientSecret: CLIENT_SECRET,
+      userToken: undefined,
+      baseUrl: FOREVER_HOST,
+      oauthUrl: `${FOREVER_HOST}/oauth/token`,
+    };
+    const upstream = new Upstream({ config, log: () => {} });
+    const openedUrls: string[] = [];
+    const authorizationUrls: string[] = [];
+    const manager = new LoginManager({
+      config,
+      onToken: upstream,
+      port: 0,
+      now: () => NOW_START,
+      sleep: () => new Promise<void>(() => {}),
+      openBrowser: async (url) => {
+        const res = await fetch(url, { redirect: "manual" });
+        authorizationUrls.push(res.headers.get("location") ?? "");
+        await res.body?.cancel();
+        openedUrls.push(url);
+      },
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ access_token: NEW_TOKEN, expires_in: 7200 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      log: () => {},
+    });
+    const server = createServer(upstream, manager);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const controller = new AbortController();
+      const first = client.callTool({ name: "wclf_login", arguments: {} }, CallToolResultSchema, {
+        signal: controller.signal,
+      });
+      await waitFor(() => openedUrls.length === 1, "first browser open");
+      expect(openedUrls[0]).toContain("/start");
+      controller.abort();
+      await expect(first).rejects.toThrow();
+      // Give the in-memory transport a moment to deliver the cancellation.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(manager.pending).toBe(true);
+
+      const second = client.callTool({ name: "wclf_login", arguments: {} });
+      await waitFor(() => openedUrls.length === 2, "reopen after cancel");
+      expect(openedUrls[1]).toContain("/start");
+      const port = manager.listenerPort;
+      if (port === null) throw new Error("listener port missing");
+      const page = await fetch(
+        `http://127.0.0.1:${port}/callback?code=${CODE}&state=${stateOf(authorizationUrls[1] as string)}`,
+      );
+      expect(page.status).toBe(200);
+      expectNoSecrets(await page.text());
+      const res = await second;
+      expect(res.isError).toBeFalsy();
+      const text = ((res.content as Array<{ text: string }>)[0]?.text ?? "") as string;
+      expect(JSON.parse(text)).toMatchObject({ status: "authenticated" });
+      expectNoSecrets(text);
+      expect(openedUrls).toHaveLength(2);
     } finally {
       manager.dispose();
       await client.close();
@@ -234,7 +312,10 @@ describe("subprocess exit", () => {
         method: "tools/call",
         params: { name: "wclf_login", arguments: {} },
       });
-      await waitFor(() => stderrText.includes("fixture-opener-called"), "login attempt open");
+      await waitFor(
+        () => stderrText.includes("fixture-opener-called /start"),
+        "login attempt open",
+      );
 
       proc.stdin.end();
       const exitCode = await Promise.race([

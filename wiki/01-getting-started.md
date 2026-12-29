@@ -33,7 +33,7 @@ Browser login (`wclf_login`) is optional — you only need it for private/unlist
 
 `http://127.0.0.1:8765/callback`
 
-Register that exact address, not a variant: without it, Warcraft Logs shows an error page in the browser and no redirect comes back, so the login stays pending. After that one-time registration, ask your assistant to call `wclf_login`: it opens your default browser at the Forever authorization page, you authorize there, and the already-running server uses the new token immediately — no restart. In one live run on 2026-12-29 a signed-in user needed no click and the tab closed itself, but neither is guaranteed; the completion page says it can be closed either way.
+Register that exact address, not a variant: without it, Warcraft Logs shows an error page in the browser and no redirect comes back, so the login stays pending. After that one-time registration, ask your assistant to call `wclf_login`: it opens your default browser at a local start page that forwards straight to the Forever authorization page, you authorize there, and the already-running server uses the new token immediately — no restart. In one live run on 2026-12-29 a signed-in user needed no click and the tab closed itself, but neither is guaranteed; the completion page says it can be closed either way.
 
 The token from a browser login is kept in memory only and is never written to disk or returned to the assistant. Each new server process needs a new login, and sessions opened at once each need their own sign-in. If the login takes longer than the tool call waits, the call returns `status: "pending"`; calling `wclf_login` again checks the same attempt (which lasts 5 minutes) — see [Guides and Workflows](02-guides-and-workflows.md).
 

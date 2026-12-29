@@ -67,6 +67,13 @@ describe("Schema validation and tool builders", () => {
     expect(LOGIN_ANNOTATIONS.openWorldHint).toBe(true);
     expect(TOOL_DESCRIPTIONS.wclf_login).toContain("browser");
     expect(TOOL_DESCRIPTIONS.wclf_login).toContain("pending");
+    expect(TOOL_DESCRIPTIONS.wclf_login).toContain("sign in and authorize");
+    expect(TOOL_DESCRIPTIONS.wclf_login).toContain(
+      "wait for their answer before calling wclf_login again",
+    );
+    expect(TOOL_DESCRIPTIONS.wclf_login).toContain("each later call opens a new tab");
+    expect(TOOL_DESCRIPTIONS.wclf_login).toContain("home page after signing in is expected");
+    expect(TOOL_DESCRIPTIONS.wclf_login).toContain("calling wclf_login again then finishes");
     expect(TOOL_DESCRIPTIONS.wclf_report).toContain("wclf_login");
     expect(TOOL_DESCRIPTIONS.wclf_user).toContain("wclf_login");
   });

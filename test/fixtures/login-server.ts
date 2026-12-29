@@ -23,8 +23,8 @@ const loginManager = new LoginManager({
   onToken: upstream,
   port: 0,
   sleep: () => new Promise<void>(() => {}),
-  openBrowser: () => {
-    console.error("fixture-opener-called");
+  openBrowser: (url) => {
+    console.error(`fixture-opener-called ${new URL(url).pathname}`);
   },
 });
 

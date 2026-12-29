@@ -6,7 +6,8 @@ import {
   browserCommand,
   createBrowserOpener,
   LOGIN_ATTEMPT_TTL_MS,
-  LOGIN_WAIT_MS,
+  LOGIN_REDIRECT_WAIT_MS,
+  LOGIN_START_WAIT_MS,
   LoginManager,
   type TimerHandle,
   type UserTokenSink,
@@ -66,12 +67,15 @@ function makeHarness(
     exchange?: (call: { url: string; init?: RequestInit }) => Promise<Response> | Response;
     opener?: BrowserOpener;
     sleepMode?: "immediate" | "never";
+    sleepImpl?: (ms: number, callIndex: number) => Promise<void> | void;
     initialToken?: string;
     port?: number;
+    simulateBrowserLoad?: boolean;
   } = {},
 ) {
   const logs: string[] = [];
   const openedUrls: string[] = [];
+  const authorizationUrls: string[] = [];
   const exchangeCalls: Array<{ url: string; auth: string; body: string }> = [];
   const sleepCalls: number[] = [];
   const timers: TimerRec[] = [];
@@ -98,6 +102,10 @@ function makeHarness(
     now: () => nowRef.value,
     sleep: async (ms) => {
       sleepCalls.push(ms);
+      if (opts.sleepImpl) {
+        await opts.sleepImpl(ms, sleepCalls.length - 1);
+        return;
+      }
       if (opts.sleepMode !== "immediate") {
         await new Promise<void>(() => {});
       }
@@ -120,7 +128,16 @@ function makeHarness(
     },
     openBrowser:
       opts.opener ??
-      ((url) => {
+      (async (url) => {
+        // Simulate a real browser: load the local /start page (without
+        // following the redirect to Warcraft Logs) and record where it
+        // points, before recording the opened URL so tests waiting for
+        // openedUrls can rely on authorizationUrls being populated.
+        if (opts.simulateBrowserLoad !== false) {
+          const res = await fetch(url, { redirect: "manual" });
+          authorizationUrls.push(res.headers.get("location") ?? "");
+          await res.body?.cancel();
+        }
         openedUrls.push(url);
       }),
     setTimer: (fn, ms) => {
@@ -141,6 +158,12 @@ function makeHarness(
     return fetch(`http://127.0.0.1:${port}/callback?${query}`);
   }
 
+  async function startPage(suffix = ""): Promise<Response> {
+    const port = manager.listenerPort;
+    if (port === null) throw new Error("login listener is not open");
+    return fetch(`http://127.0.0.1:${port}/start${suffix}`, { redirect: "manual" });
+  }
+
   async function expectPortClosed(port: number): Promise<void> {
     await expect(fetch(`http://127.0.0.1:${port}/callback?state=x`)).rejects.toThrow();
   }
@@ -150,6 +173,7 @@ function makeHarness(
     config,
     logs,
     openedUrls,
+    authorizationUrls,
     exchangeCalls,
     sleepCalls,
     timers,
@@ -157,6 +181,7 @@ function makeHarness(
     sinkCalls,
     sinkState,
     callback,
+    startPage,
     expectPortClosed,
   };
 }
@@ -220,7 +245,11 @@ describe("LoginManager flow", () => {
     try {
       const pending = h.manager.login();
       await waitFor(() => h.openedUrls.length === 1, "browser opener");
-      const authUrl = new URL(h.openedUrls[0] as string);
+      const port = h.manager.listenerPort;
+      if (port === null) throw new Error("listener port missing");
+      // The opener opens the local /start page, which redirects to Warcraft Logs.
+      expect(h.openedUrls[0]).toBe(`http://127.0.0.1:${port}/start`);
+      const authUrl = new URL(h.authorizationUrls[0] as string);
       expect(authUrl.origin + authUrl.pathname).toBe(
         "https://forever.warcraftlogs.com/oauth/authorize",
       );
@@ -229,10 +258,10 @@ describe("LoginManager flow", () => {
       expect(authUrl.searchParams.get("response_type")).toBe("code");
       expect(authUrl.searchParams.get("state")).toMatch(/^[0-9a-f]{64}$/);
       expect(h.manager.pending).toBe(true);
-      const port = h.manager.listenerPort;
-      if (port === null) throw new Error("listener port missing");
 
-      const page = await h.callback(`code=${CODE}&state=${stateOf(h.openedUrls[0] as string)}`);
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
       expect(page.status).toBe(200);
       expect(page.headers.get("cache-control")).toContain("no-store");
       expect(page.headers.get("referrer-policy")).toBe("no-referrer");
@@ -279,7 +308,7 @@ describe("LoginManager flow", () => {
     try {
       const pending = h.manager.login();
       await waitFor(() => h.openedUrls.length === 1, "browser opener");
-      const goodState = stateOf(h.openedUrls[0] as string);
+      const goodState = stateOf(h.authorizationUrls[0] as string);
 
       const bad = await h.callback(`code=${CODE}&state=wrong-state-value`);
       expect(bad.status).toBe(400);
@@ -316,7 +345,7 @@ describe("LoginManager flow", () => {
       if (port === null) throw new Error("listener port missing");
 
       const page = await h.callback(
-        `error=access_denied&error_description=denied%20by%20user&state=${stateOf(h.openedUrls[0] as string)}`,
+        `error=access_denied&error_description=denied%20by%20user&state=${stateOf(h.authorizationUrls[0] as string)}`,
       );
       expect(page.status).toBe(400);
       const pageText = await page.text();
@@ -351,7 +380,9 @@ describe("LoginManager flow", () => {
       const port = h.manager.listenerPort;
       if (port === null) throw new Error("listener port missing");
 
-      const page = await h.callback(`code=${CODE}&state=${stateOf(h.openedUrls[0] as string)}`);
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
       expect(page.status).toBe(400);
       expectNoSecrets(await page.text());
 
@@ -382,7 +413,9 @@ describe("LoginManager flow", () => {
       const pending = h.manager.login();
       const errPromise = errorOf(pending);
       await waitFor(() => h.openedUrls.length === 1, "browser opener");
-      const page = await h.callback(`code=${CODE}&state=${stateOf(h.openedUrls[0] as string)}`);
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
       expect(page.status).toBe(400);
       await page.text();
       const err = await errPromise;
@@ -410,7 +443,9 @@ describe("LoginManager flow", () => {
       const pending = h.manager.login();
       const errPromise = errorOf(pending);
       await waitFor(() => h.openedUrls.length === 1, "browser opener");
-      const page = await h.callback(`code=${CODE}&state=${stateOf(h.openedUrls[0] as string)}`);
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
       expect(page.status).toBe(400);
       await page.text();
       const err = await errPromise;
@@ -435,7 +470,9 @@ describe("LoginManager flow", () => {
       const pending = h.manager.login();
       const errPromise = errorOf(pending);
       await waitFor(() => h.openedUrls.length === 1, "browser opener");
-      const page = await h.callback(`code=${CODE}&state=${stateOf(h.openedUrls[0] as string)}`);
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
       expect(page.status).toBe(400);
       await page.text();
       const err = await errPromise;
@@ -447,17 +484,23 @@ describe("LoginManager flow", () => {
     }
   });
 
-  test("slow user gets pending after the 45s wait with authorization_url and redirect note", async () => {
+  test("tab loaded but no redirect: pending after the 5s phase with authorization_url and redirect note", async () => {
     const h = makeHarness({ sleepMode: "immediate" });
     try {
       const result = await h.manager.login();
-      expect(h.sleepCalls).toEqual([LOGIN_WAIT_MS]);
+      // The simulated browser loaded /start, so only the 5s redirect phase elapsed.
+      expect(h.sleepCalls).toEqual([LOGIN_REDIRECT_WAIT_MS]);
       expect(result.status).toBe("pending");
       if (result.status !== "pending") throw new Error("expected pending");
       expect(new URL(result.authorization_url).searchParams.get("response_type")).toBe("code");
       expect(result.note).toContain(h.manager.redirectUri());
       expect(result.note).toContain("registered");
       expect(result.note).toContain("wclf_login again");
+      expect(result.note).toContain("sign in and authorize");
+      expect(result.note).toContain("wait for their answer before calling wclf_login again");
+      expect(result.note).toContain("each later call opens a new tab");
+      expect(result.note).toContain("home page after signing in is expected");
+      expect(result.note).toContain("calling wclf_login again then finishes");
       expect(h.manager.pending).toBe(true);
       expectNoSecrets(JSON.stringify(result));
     } finally {
@@ -478,6 +521,10 @@ describe("LoginManager flow", () => {
       if (result.status !== "pending") throw new Error("expected pending");
       expect(result.authorization_url).toContain("/oauth/authorize?");
       expect(result.note).toContain("could not be opened");
+      expect(result.note).toContain("sign in and authorize");
+      expect(result.note).toContain("wait for their answer before calling wclf_login again");
+      expect(result.note).toContain("each later call opens a new tab");
+      expect(result.note).toContain("home page after signing in is expected");
       expect(h.manager.pending).toBe(true);
       const port = h.manager.listenerPort;
       if (port === null) throw new Error("listener port missing");
@@ -488,9 +535,11 @@ describe("LoginManager flow", () => {
     }
   });
 
-  test("after a failed browser open only the starting call returns at once; later calls join and wait", async () => {
+  test("after a failed browser open only the starting call returns at once; a later call reopens, fails again, but still waits", async () => {
+    const openerCalls: string[] = [];
     const h = makeHarness({
-      opener: () => {
+      opener: (url) => {
+        openerCalls.push(url);
         throw new Error("spawn ENOENT xdg-open");
       },
     });
@@ -499,6 +548,7 @@ describe("LoginManager flow", () => {
       expect(first.status).toBe("pending");
       if (first.status !== "pending") throw new Error("expected pending");
       expect(h.sleepCalls).toEqual([]);
+      expect(openerCalls).toHaveLength(1);
       const state = stateOf(first.authorization_url);
 
       let secondSettled = false;
@@ -506,8 +556,11 @@ describe("LoginManager flow", () => {
         secondSettled = true;
         return result;
       });
-      await waitFor(() => h.sleepCalls.length === 1, "joined call waiting");
-      expect(h.sleepCalls).toEqual([LOGIN_WAIT_MS]);
+      await waitFor(() => h.sleepCalls.length === 1, "reopening call waiting");
+      expect(openerCalls).toHaveLength(2);
+      expect(openerCalls[1]).toBe(openerCalls[0]);
+      expect(openerCalls[0]).toContain("/start");
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS]);
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(secondSettled).toBe(false);
 
@@ -522,6 +575,38 @@ describe("LoginManager flow", () => {
     }
   });
 
+  test("a failed reopen that times out still waited and its pending note reports the failed open", async () => {
+    const openerCalls: string[] = [];
+    const h = makeHarness({
+      sleepMode: "immediate",
+      opener: (url) => {
+        openerCalls.push(url);
+        throw new Error("spawn ENOENT xdg-open");
+      },
+    });
+    try {
+      const first = await h.manager.login();
+      expect(first.status).toBe("pending");
+      if (first.status !== "pending") throw new Error("expected first pending");
+      expect(h.sleepCalls).toEqual([]);
+
+      const second = await h.manager.login();
+      expect(second.status).toBe("pending");
+      if (second.status !== "pending") throw new Error("expected second pending");
+      expect(openerCalls).toHaveLength(2);
+      expect(openerCalls[1]).toBe(openerCalls[0]);
+      expect(openerCalls[0]).toContain("/start");
+      expect(second.authorization_url).toBe(first.authorization_url);
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS]);
+      expect(second.note).toContain("could not be opened");
+      expect(second.note).toContain("each later call opens a new tab");
+      expect(second.note).toContain("home page after signing in is expected");
+      expect(h.manager.pending).toBe(true);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
   test("second call joins the open attempt without a second browser tab", async () => {
     const h = makeHarness();
     try {
@@ -530,11 +615,181 @@ describe("LoginManager flow", () => {
       const second = h.manager.login();
       await waitFor(() => h.sleepCalls.length >= 2, "both calls waiting");
       expect(h.openedUrls).toHaveLength(1);
+      // The tab already loaded /start, so the joining call waits only the 5s phase.
+      expect(h.sleepCalls).toEqual([LOGIN_REDIRECT_WAIT_MS, LOGIN_REDIRECT_WAIT_MS]);
 
-      const page = await h.callback(`code=${CODE}&state=${stateOf(h.openedUrls[0] as string)}`);
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
       expect(page.status).toBe(200);
       await page.text();
       await expect(first).resolves.toMatchObject({ status: "authenticated" });
+      await expect(second).resolves.toMatchObject({ status: "authenticated" });
+      expect(h.openedUrls).toHaveLength(1);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("later call after pending reopens /start and waits for a fresh tab load", async () => {
+    const h = makeHarness({
+      sleepImpl: async (_ms, idx) => {
+        if (idx > 0) await new Promise<void>(() => {});
+      },
+    });
+    try {
+      const first = await h.manager.login();
+      expect(first.status).toBe("pending");
+      if (first.status !== "pending") throw new Error("expected pending");
+      expect(h.openedUrls).toHaveLength(1);
+
+      let secondSettled = false;
+      const second = h.manager.login().then((result) => {
+        secondSettled = true;
+        return result;
+      });
+      await waitFor(
+        () => h.openedUrls.length === 2 && h.sleepCalls.length === 2,
+        "reopen and wait",
+      );
+      expect(h.openedUrls[1]).toBe(h.openedUrls[0]);
+      expect(stateOf(h.authorizationUrls[1] as string)).toBe(
+        stateOf(h.authorizationUrls[0] as string),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(secondSettled).toBe(false);
+
+      const page = await h.callback(`code=${CODE}&state=${stateOf(first.authorization_url)}`);
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(second).resolves.toMatchObject({ status: "authenticated" });
+      expect(h.openedUrls).toHaveLength(2);
+      expect(h.sinkState.token).toBe(NEW_TOKEN);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("concurrent call during the first browser open does not open a second tab", async () => {
+    const openerCalls: string[] = [];
+    const gate: { release: (() => void) | null } = { release: null };
+    const h = makeHarness({
+      opener: async (url) => {
+        openerCalls.push(url);
+        await new Promise<void>((resolve) => {
+          gate.release = resolve;
+        });
+      },
+    });
+    try {
+      const first = h.manager.login();
+      await waitFor(() => openerCalls.length === 1, "first browser open");
+      const second = h.manager.login();
+      await waitFor(() => h.sleepCalls.length === 1, "second joined during open");
+      expect(openerCalls).toHaveLength(1);
+
+      if (gate.release === null) throw new Error("browser opener never ran");
+      gate.release();
+      await waitFor(() => h.sleepCalls.length === 2, "first waiting after open");
+      expect(openerCalls).toHaveLength(1);
+      expect(openerCalls[0]).toContain("/start");
+
+      const startRes = await h.startPage();
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(startRes.headers.get("location") ?? "")}`,
+      );
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(first).resolves.toMatchObject({ status: "authenticated" });
+      await expect(second).resolves.toMatchObject({ status: "authenticated" });
+      expect(openerCalls).toHaveLength(1);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("concurrent call during a reopen does not open another tab", async () => {
+    const openerCalls: string[] = [];
+    const gate: { release: (() => void) | null } = { release: null };
+    const h = makeHarness({
+      sleepImpl: async (_ms, idx) => {
+        if (idx > 0) await new Promise<void>(() => {});
+      },
+      opener: async (url) => {
+        openerCalls.push(url);
+        if (openerCalls.length === 2) {
+          await new Promise<void>((resolve) => {
+            gate.release = resolve;
+          });
+        }
+      },
+    });
+    try {
+      const first = await h.manager.login();
+      expect(first.status).toBe("pending");
+      expect(openerCalls).toHaveLength(1);
+
+      const second = h.manager.login();
+      await waitFor(() => openerCalls.length === 2, "reopen");
+      const third = h.manager.login();
+      await waitFor(() => h.sleepCalls.length === 2, "third joined during reopen");
+      expect(openerCalls).toHaveLength(2);
+      expect(openerCalls[1]).toBe(openerCalls[0]);
+
+      if (gate.release === null) throw new Error("reopen never ran");
+      gate.release();
+      await waitFor(() => h.sleepCalls.length === 3, "reopening call waiting");
+      expect(openerCalls).toHaveLength(2);
+
+      const startRes = await h.startPage();
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(startRes.headers.get("location") ?? "")}`,
+      );
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(second).resolves.toMatchObject({ status: "authenticated" });
+      await expect(third).resolves.toMatchObject({ status: "authenticated" });
+      expect(openerCalls).toHaveLength(2);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("call during an in-flight redirect does not reopen even when nobody is waiting", async () => {
+    const gate: { release: ((response: Response) => void) | null } = { release: null };
+    const h = makeHarness({
+      sleepImpl: async (_ms, idx) => {
+        if (idx > 0) await new Promise<void>(() => {});
+      },
+      exchange: () =>
+        new Promise<Response>((resolve) => {
+          gate.release = resolve;
+        }),
+    });
+    try {
+      const first = await h.manager.login();
+      expect(first.status).toBe("pending");
+      if (first.status !== "pending") throw new Error("expected pending");
+      expect(h.openedUrls).toHaveLength(1);
+
+      const callbackPromise = h.callback(`code=${CODE}&state=${stateOf(first.authorization_url)}`);
+      await waitFor(() => h.exchangeCalls.length === 1, "exchange started");
+      expect(h.manager.pending).toBe(true);
+
+      const second = h.manager.login();
+      await waitFor(() => h.sleepCalls.length === 2, "second joined in-flight redirect");
+      expect(h.openedUrls).toHaveLength(1);
+
+      if (gate.release === null) throw new Error("exchange never started");
+      gate.release(
+        new Response(JSON.stringify({ access_token: NEW_TOKEN, expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      const page = await callbackPromise;
+      expect(page.status).toBe(200);
+      await page.text();
       await expect(second).resolves.toMatchObject({ status: "authenticated" });
       expect(h.openedUrls).toHaveLength(1);
     } finally {
@@ -547,7 +802,7 @@ describe("LoginManager flow", () => {
     try {
       const first = await h.manager.login();
       expect(first.status).toBe("pending");
-      const firstState = stateOf(h.openedUrls[0] as string);
+      const firstState = stateOf(h.authorizationUrls[0] as string);
 
       const page = await h.callback(`code=${CODE}&state=${firstState}`);
       expect(page.status).toBe(200);
@@ -564,7 +819,7 @@ describe("LoginManager flow", () => {
       const third = await h.manager.login();
       expect(third.status).toBe("pending");
       expect(h.openedUrls).toHaveLength(2);
-      expect(stateOf(h.openedUrls[1] as string)).not.toBe(firstState);
+      expect(stateOf(h.authorizationUrls[1] as string)).not.toBe(firstState);
     } finally {
       h.manager.dispose();
     }
@@ -576,7 +831,7 @@ describe("LoginManager flow", () => {
       const first = await h.manager.login();
       expect(first.status).toBe("pending");
       const page = await h.callback(
-        `error=access_denied&state=${stateOf(h.openedUrls[0] as string)}`,
+        `error=access_denied&state=${stateOf(h.authorizationUrls[0] as string)}`,
       );
       expect(page.status).toBe(400);
       await page.text();
@@ -600,7 +855,7 @@ describe("LoginManager flow", () => {
     try {
       const first = await h.manager.login();
       expect(first.status).toBe("pending");
-      const firstState = stateOf(h.openedUrls[0] as string);
+      const firstState = stateOf(h.authorizationUrls[0] as string);
       const firstPort = h.manager.listenerPort;
       if (firstPort === null) throw new Error("listener port missing");
 
@@ -610,7 +865,7 @@ describe("LoginManager flow", () => {
       const second = await h.manager.login();
       expect(second.status).toBe("pending");
       expect(h.openedUrls).toHaveLength(2);
-      expect(stateOf(h.openedUrls[1] as string)).not.toBe(firstState);
+      expect(stateOf(h.authorizationUrls[1] as string)).not.toBe(firstState);
       await h.expectPortClosed(firstPort);
     } finally {
       h.manager.dispose();
@@ -659,7 +914,7 @@ describe("LoginManager flow", () => {
     try {
       const pending = h.manager.login();
       await waitFor(() => h.openedUrls.length === 1, "browser opener");
-      const state = stateOf(h.openedUrls[0] as string);
+      const state = stateOf(h.authorizationUrls[0] as string);
       const callbackPromise = h.callback(`code=${CODE}&state=${state}`);
       await waitFor(() => h.exchangeCalls.length === 1, "exchange started");
 
@@ -719,11 +974,184 @@ describe("LoginManager flow", () => {
     try {
       const pending = h.manager.login();
       await waitFor(() => h.openedUrls.length === 1, "browser opener");
-      const page = await h.callback(`code=${CODE}&state=${stateOf(h.openedUrls[0] as string)}`);
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[0] as string)}`,
+      );
       expect(page.status).toBe(200);
       await page.text();
       await expect(pending).resolves.toEqual({ status: "authenticated", expires_at: null });
       expect(h.sinkCalls).toEqual([{ token: NEW_TOKEN, expiresAt: null }]);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("/start redirects 302 to Warcraft Logs with no-store/no-referrer and a fixed target", async () => {
+    const h = makeHarness({ simulateBrowserLoad: false });
+    try {
+      const pending = h.manager.login();
+      await waitFor(() => h.openedUrls.length === 1, "browser opener");
+      expect(h.openedUrls[0]).toContain("/start");
+
+      const res = await h.startPage("?next=https://evil.example/phish&state=forged");
+      expect(res.status).toBe(302);
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+      const location = res.headers.get("location") ?? "";
+      await res.body?.cancel();
+      const authUrl = new URL(location);
+      expect(authUrl.origin + authUrl.pathname).toBe(
+        "https://forever.warcraftlogs.com/oauth/authorize",
+      );
+      expect(authUrl.searchParams.get("client_id")).toBe("test-client-id");
+      expect(authUrl.searchParams.get("redirect_uri")).toBe(h.manager.redirectUri());
+      expect(authUrl.searchParams.get("response_type")).toBe("code");
+      expect(authUrl.searchParams.get("state")).toMatch(/^[0-9a-f]{64}$/);
+      expect(location).not.toContain("evil.example");
+      expect(location).not.toContain("forged");
+
+      const again = await h.startPage();
+      expect(again.headers.get("location")).toBe(location);
+      await again.body?.cancel();
+
+      const page = await h.callback(`code=${CODE}&state=${stateOf(location)}`);
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(pending).resolves.toMatchObject({ status: "authenticated" });
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("tab never opens: pending after the 15s phase says the tab does not seem to have opened", async () => {
+    const h = makeHarness({ sleepMode: "immediate", simulateBrowserLoad: false });
+    try {
+      const result = await h.manager.login();
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS]);
+      expect(h.openedUrls[0]).toContain("/start");
+      expect(result.status).toBe("pending");
+      if (result.status !== "pending") throw new Error("expected pending");
+      expect(result.note).toContain("does not seem to have opened");
+      expect(result.note).toContain("authorization_url");
+      expect(result.note).toContain(h.manager.redirectUri());
+      expect(result.note).toContain("registered");
+      expect(result.note).not.toContain("could not be opened automatically");
+      expect(h.manager.pending).toBe(true);
+      expectNoSecrets(JSON.stringify(result));
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("slow browser start (10s into the 15s window) still returns authenticated in the same call", async () => {
+    const h = makeHarness({ simulateBrowserLoad: false });
+    try {
+      const pending = h.manager.login();
+      await waitFor(() => h.sleepCalls.length === 1, "waiting for /start");
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS]);
+      // Fake clock: the browser took 10s to load /start, inside the 15s window.
+      h.nowRef.value += 10_000;
+      const res = await h.startPage();
+      const location = res.headers.get("location") ?? "";
+      await res.body?.cancel();
+      const page = await h.callback(`code=${CODE}&state=${stateOf(location)}`);
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(pending).resolves.toMatchObject({ status: "authenticated" });
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS, LOGIN_REDIRECT_WAIT_MS]);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("manual authorization_url without /start: the redirect alone finishes a waiting call", async () => {
+    const h = makeHarness({
+      simulateBrowserLoad: false,
+      sleepImpl: async (_ms, idx) => {
+        if (idx > 0) await new Promise<void>(() => {});
+      },
+    });
+    try {
+      const first = await h.manager.login();
+      expect(first.status).toBe("pending");
+      if (first.status !== "pending") throw new Error("expected pending");
+      expect(first.note).toContain("does not seem to have opened");
+
+      const second = h.manager.login();
+      await waitFor(() => h.sleepCalls.length === 2, "second waiting");
+      const page = await h.callback(`code=${CODE}&state=${stateOf(first.authorization_url)}`);
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(second).resolves.toMatchObject({ status: "authenticated" });
+      // /start was opened but never requested; the outcome won in phase 1 both times.
+      expect(h.authorizationUrls).toHaveLength(0);
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS, LOGIN_START_WAIT_MS]);
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("reopen needs a fresh /start request (a load from the previous tab does not count)", async () => {
+    const h = makeHarness({
+      simulateBrowserLoad: false,
+      sleepImpl: async (_ms, idx) => {
+        if (idx === 1) return;
+        await new Promise<void>(() => {});
+      },
+    });
+    try {
+      const first = h.manager.login();
+      await waitFor(() => h.sleepCalls.length === 1, "first waiting for /start");
+      const firstRes = await h.startPage();
+      await firstRes.body?.cancel();
+      const firstResult = await first;
+      expect(firstResult.status).toBe("pending");
+      expect(h.sleepCalls).toEqual([LOGIN_START_WAIT_MS, LOGIN_REDIRECT_WAIT_MS]);
+
+      // The old tab requesting /start again must not satisfy the reopen.
+      const stray = await h.startPage();
+      await stray.body?.cancel();
+
+      const second = h.manager.login();
+      await waitFor(() => h.sleepCalls.length === 3, "second waiting for fresh /start");
+      expect(h.sleepCalls[2]).toBe(LOGIN_START_WAIT_MS);
+
+      const res = await h.startPage();
+      const location = res.headers.get("location") ?? "";
+      await res.body?.cancel();
+      if (firstResult.status !== "pending") throw new Error("expected pending");
+      expect(location).toBe(firstResult.authorization_url);
+      const page = await h.callback(`code=${CODE}&state=${stateOf(location)}`);
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(second).resolves.toMatchObject({ status: "authenticated" });
+    } finally {
+      h.manager.dispose();
+    }
+  });
+
+  test("cancelled call stops waiting at once and stops counting as a waiter; the attempt stays open", async () => {
+    const h = makeHarness();
+    try {
+      const controller = new AbortController();
+      const first = h.manager.login({ signal: controller.signal });
+      await waitFor(() => h.sleepCalls.length === 1, "first waiting");
+      controller.abort();
+      const firstResult = await first;
+      expect(firstResult.status).toBe("pending");
+      expect(h.manager.pending).toBe(true);
+      expect(h.openedUrls).toHaveLength(1);
+
+      const second = h.manager.login();
+      await waitFor(() => h.openedUrls.length === 2, "reopen after cancel");
+      await waitFor(() => h.sleepCalls.length === 2, "second waiting");
+      const page = await h.callback(
+        `code=${CODE}&state=${stateOf(h.authorizationUrls[1] as string)}`,
+      );
+      expect(page.status).toBe(200);
+      await page.text();
+      await expect(second).resolves.toMatchObject({ status: "authenticated" });
+      expect(h.openedUrls).toHaveLength(2);
     } finally {
       h.manager.dispose();
     }

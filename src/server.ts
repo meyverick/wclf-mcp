@@ -140,7 +140,7 @@ export function createServer(
       inputSchema: LoginInputSchema.shape,
       annotations: LOGIN_ANNOTATIONS,
     },
-    (args) =>
+    (args, extra) =>
       wrap(upstream, async () => {
         const checked = LoginInputSchema.safeParse(args ?? {});
         if (!checked.success) {
@@ -149,7 +149,7 @@ export function createServer(
             message: checked.error.issues.map((i) => i.message).join("; "),
           });
         }
-        return loginManager.login();
+        return loginManager.login({ signal: extra.signal });
       })(),
   );
 
