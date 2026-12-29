@@ -1,6 +1,6 @@
 {
   "name": "wclf-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Warcraft Logs Forever MCP server (GraphQL v2 API) for AI assistants",
   "keywords": [
     "mcp",
