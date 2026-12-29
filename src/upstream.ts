@@ -47,6 +47,9 @@ export interface UpstreamOptions {
   log?: (line: string) => void;
 }
 
+/** Where the active user token came from: startup config, a runtime login, or none yet. */
+export type UserTokenSource = "configured" | "login" | null;
+
 interface RawGraphQLResponse {
   data?: Record<string, unknown> | null;
   errors?: GraphQLErrorItem[];
@@ -107,6 +110,13 @@ export class Upstream {
   private readonly sleepFn: (ms: number) => Promise<void>;
   private readonly logFn: (line: string) => void;
   private rateLimitSnapshot: RateLimitSnapshot | null = null;
+  private activeUserToken: string | undefined;
+  private activeUserTokenSource: UserTokenSource;
+  private activeUserTokenExpiresAt: string | null;
+  /** Previous user tokens, kept only so they can still be redacted from errors/logs after a swap. */
+  private readonly retiredUserTokens = new Set<string>();
+  /** Bumped on every token swap; requests started under an older generation must not be cached. */
+  private tokenGeneration = 0;
 
   constructor(options: UpstreamOptions) {
     this.config = options.config;
@@ -114,6 +124,9 @@ export class Upstream {
     this.now = options.now ?? (() => Date.now());
     this.sleepFn = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.logFn = options.log ?? ((line) => console.error(line));
+    this.activeUserToken = options.config.userToken;
+    this.activeUserTokenSource = options.config.userToken ? "configured" : null;
+    this.activeUserTokenExpiresAt = null;
     this.cache = new TieredCache({ now: this.now });
     this.limiter = new Limiter({ now: this.now, sleep: this.sleepFn });
     this.auth = new AuthManager({
@@ -126,11 +139,54 @@ export class Upstream {
   }
 
   get secrets(): readonly (string | undefined)[] {
-    return [this.config.clientSecret, this.config.userToken, this.auth.currentToken];
+    return [
+      this.config.clientSecret,
+      this.config.userToken,
+      this.activeUserToken,
+      ...this.retiredUserTokens,
+      this.auth.currentToken,
+    ];
+  }
+
+  /** The currently active user token (configured or from a runtime login), if any. */
+  get userToken(): string | undefined {
+    return this.activeUserToken;
+  }
+
+  get userTokenSource(): UserTokenSource {
+    return this.activeUserTokenSource;
+  }
+
+  /** ISO expiry of the active user token when known, otherwise null. Never acted on. */
+  get userTokenExpiresAt(): string | null {
+    return this.activeUserTokenExpiresAt;
+  }
+
+  /**
+   * Replaces the active user token with one obtained at runtime (browser login).
+   * The next call uses the new token on /api/v2/user; the response cache is emptied
+   * and the quota snapshot dropped so nothing fetched under the old token is served.
+   * Requests already in flight keep the token they started with and are not cached.
+   * The token itself is never logged or returned.
+   */
+  setUserToken(token: string, expiresAt: string | null = null): void {
+    const next = token.trim();
+    if (!next) {
+      throw new Error("setUserToken requires a non-empty token.");
+    }
+    if (this.activeUserToken && this.activeUserToken !== next) {
+      this.retiredUserTokens.add(this.activeUserToken);
+    }
+    this.activeUserToken = next;
+    this.activeUserTokenSource = "login";
+    this.activeUserTokenExpiresAt = expiresAt;
+    this.tokenGeneration += 1;
+    this.cache.clear();
+    this.rateLimitSnapshot = null;
   }
 
   get effectiveEndpointPath(): string {
-    return this.config.userToken ? USER_API_PATH : CLIENT_API_PATH;
+    return this.activeUserToken ? USER_API_PATH : CLIENT_API_PATH;
   }
 
   get lastRateLimit(): RateLimitSnapshot | null {
@@ -143,9 +199,11 @@ export class Upstream {
 
   async execute(req: GraphQLRequest): Promise<unknown> {
     const startMs = this.now();
-    const wantsUserAuth = req.useUserAuth ?? Boolean(this.config.userToken);
+    const generationAtStart = this.tokenGeneration;
+    const userTokenAtStart = this.activeUserToken;
+    const wantsUserAuth = req.useUserAuth ?? Boolean(userTokenAtStart);
 
-    if (req.onlySpendUserPoints && (!this.config.userToken || req.useUserAuth === false)) {
+    if (req.onlySpendUserPoints && (!userTokenAtStart || req.useUserAuth === false)) {
       this.emitTelemetry(
         req.tool,
         USER_API_PATH,
@@ -160,7 +218,7 @@ export class Upstream {
       });
     }
 
-    const useUser = wantsUserAuth && Boolean(this.config.userToken);
+    const useUser = wantsUserAuth && Boolean(userTokenAtStart);
     const endpointPath = useUser ? USER_API_PATH : CLIENT_API_PATH;
     const resolvedTier: CacheTier =
       req.cacheTier === "none"
@@ -193,7 +251,7 @@ export class Upstream {
     let raw: RawGraphQLResponse;
     try {
       raw = await this.limiter.schedule(() =>
-        this.fetchGraphQLWithRetry(url, endpointPath, useUser, req),
+        this.fetchGraphQLWithRetry(url, endpointPath, useUser, req, userTokenAtStart),
       );
     } catch (err) {
       const code = err instanceof WclfError ? (err.status ?? err.code) : "error";
@@ -201,7 +259,9 @@ export class Upstream {
       throw err;
     }
 
-    if (raw.data && isRateLimitPayload(raw.data.rateLimitData)) {
+    const swappedDuringFlight = generationAtStart !== this.tokenGeneration;
+
+    if (!swappedDuringFlight && raw.data && isRateLimitPayload(raw.data.rateLimitData)) {
       const r = raw.data.rateLimitData;
       this.rateLimitSnapshot = {
         limitPerHour: r.limitPerHour,
@@ -255,7 +315,7 @@ export class Upstream {
 
     if (req.rawEnvelope) {
       const envelope = { data: raw.data ?? null };
-      if (resolvedTier !== "none") {
+      if (!swappedDuringFlight && resolvedTier !== "none") {
         this.cache.set(cacheKey, envelope, resolvedTier);
       }
       this.emitTelemetry(req.tool, endpointPath, 200, this.now() - startMs, cacheOutcome);
@@ -272,7 +332,7 @@ export class Upstream {
     }
 
     // Allow callers to record report completion metadata from the response
-    if (req.onData) {
+    if (!swappedDuringFlight && req.onData) {
       req.onData(extracted, this.cache);
     }
 
@@ -284,7 +344,7 @@ export class Upstream {
           ? this.cache.reportTier(req.reportCode)
           : resolvedTier;
 
-    if (finalTier !== "none") {
+    if (!swappedDuringFlight && finalTier !== "none") {
       this.cache.set(cacheKey, extracted, finalTier);
     }
     this.emitTelemetry(req.tool, endpointPath, 200, this.now() - startMs, cacheOutcome);
@@ -310,6 +370,7 @@ export class Upstream {
     endpointPath: string,
     useUser: boolean,
     req: GraphQLRequest,
+    userTokenAtStart: string | undefined,
   ): Promise<RawGraphQLResponse> {
     let retried = false;
     const payload = JSON.stringify({
@@ -319,7 +380,7 @@ export class Upstream {
     });
 
     while (true) {
-      const token = useUser ? (this.config.userToken as string) : await this.auth.getToken();
+      const token = useUser ? (userTokenAtStart as string) : await this.auth.getToken();
       let response: Response;
       try {
         response = await this.fetchImpl(url, {
@@ -350,7 +411,7 @@ export class Upstream {
         throw new WclfError({
           code: "user_token_invalid",
           status: response.status,
-          message: `Warcraft Logs rejected WCL_USER_TOKEN on ${endpointPath} (HTTP ${response.status}).`,
+          message: `Warcraft Logs rejected the active user token on ${endpointPath} (HTTP ${response.status}).`,
           hint: USER_TOKEN_INVALID_HINT,
         });
       }
@@ -423,6 +484,16 @@ export class Upstream {
           code: "upstream",
           status: 404,
           message: `Warcraft Logs returned an HTML 404 edge response on ${endpointPath}.`,
+        });
+      }
+
+      // Rejected user tokens answer JSON 404 (not 401/403) on /api/v2/user; never retry
+      if (useUser && response.status === 404) {
+        throw new WclfError({
+          code: "user_token_invalid",
+          status: 404,
+          message: `Warcraft Logs rejected the active user token on ${endpointPath} (HTTP 404).`,
+          hint: USER_TOKEN_INVALID_HINT,
         });
       }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { READ_ONLY_ANNOTATIONS, TOOL_NAMES } from "../src/server.ts";
+import { LOGIN_ANNOTATIONS, READ_ONLY_ANNOTATIONS, TOOL_NAMES } from "../src/server.ts";
 import { SERVER_NAME, VERSION } from "../src/version.ts";
 import { runCli, spawnServer } from "./harness.ts";
 
@@ -11,6 +11,8 @@ describe("CLI and stdio smoke", () => {
     expect(res.stdout).toContain("WCL_CLIENT_SECRET");
     expect(res.stdout).toContain("WCL_USER_TOKEN");
     expect(res.stdout).toContain("forever.warcraftlogs.com");
+    expect(res.stdout).toContain("wclf_login");
+    expect(res.stdout).toContain("http://127.0.0.1:8765/callback");
   });
 
   test("--version prints package version and exits 0 without credentials", async () => {
@@ -26,7 +28,7 @@ describe("CLI and stdio smoke", () => {
     expect(res.stderr).toContain("WCL_CLIENT_SECRET");
   });
 
-  test("stdio handshake returns serverInfo.name 'wclf' and lists exact 14 tools", async () => {
+  test("stdio handshake returns serverInfo.name 'wclf' and lists exact 15 tools", async () => {
     const session = spawnServer([], {
       WCL_CLIENT_ID: "smoke-id",
       WCL_CLIENT_SECRET: "smoke-secret",
@@ -55,9 +57,13 @@ describe("CLI and stdio smoke", () => {
     };
     const names = listResult.tools.map((t) => t.name).sort();
     expect(names).toEqual([...TOOL_NAMES].sort());
-    expect(listResult.tools).toHaveLength(14);
+    expect(listResult.tools).toHaveLength(15);
     for (const tool of listResult.tools) {
-      expect(tool.annotations).toEqual(READ_ONLY_ANNOTATIONS);
+      if (tool.name === "wclf_login") {
+        expect(tool.annotations).toEqual(LOGIN_ANNOTATIONS);
+      } else {
+        expect(tool.annotations).toEqual(READ_ONLY_ANNOTATIONS);
+      }
     }
 
     const closed = await session.close();

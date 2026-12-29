@@ -4,6 +4,7 @@ export type ErrorCode =
   | "unauthorized"
   | "user_token_missing"
   | "user_token_invalid"
+  | "login_failed"
   | "not_found"
   | "rate_limit"
   | "graphql_error"

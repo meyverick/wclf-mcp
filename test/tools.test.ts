@@ -36,12 +36,17 @@ import {
   WORLD_RESOURCES,
   WorldInputSchema,
 } from "../src/schemas.ts";
-import { createServer, READ_ONLY_ANNOTATIONS, TOOL_NAMES } from "../src/server.ts";
+import {
+  createServer,
+  LOGIN_ANNOTATIONS,
+  READ_ONLY_ANNOTATIONS,
+  TOOL_NAMES,
+} from "../src/server.ts";
 import { Upstream } from "../src/upstream.ts";
 
 describe("Schema validation and tool builders", () => {
-  test("all 14 tool descriptions exist and document every selector value", () => {
-    expect(TOOL_NAMES).toHaveLength(14);
+  test("all 15 tool descriptions exist and document every selector value", () => {
+    expect(TOOL_NAMES).toHaveLength(15);
     for (const name of TOOL_NAMES) {
       expect(TOOL_DESCRIPTIONS[name]).toBeDefined();
       expect((TOOL_DESCRIPTIONS[name] ?? "").length).toBeGreaterThan(20);
@@ -56,6 +61,14 @@ describe("Schema validation and tool builders", () => {
     expect(READ_ONLY_ANNOTATIONS.destructiveHint).toBe(false);
     expect(READ_ONLY_ANNOTATIONS.idempotentHint).toBe(true);
     expect(READ_ONLY_ANNOTATIONS.openWorldHint).toBe(true);
+    expect(LOGIN_ANNOTATIONS.readOnlyHint).toBe(false);
+    expect(LOGIN_ANNOTATIONS.destructiveHint).toBe(false);
+    expect(LOGIN_ANNOTATIONS.idempotentHint).toBe(false);
+    expect(LOGIN_ANNOTATIONS.openWorldHint).toBe(true);
+    expect(TOOL_DESCRIPTIONS.wclf_login).toContain("browser");
+    expect(TOOL_DESCRIPTIONS.wclf_login).toContain("pending");
+    expect(TOOL_DESCRIPTIONS.wclf_report).toContain("wclf_login");
+    expect(TOOL_DESCRIPTIONS.wclf_user).toContain("wclf_login");
   });
 
   test("wclf_reports enforces scoping filter and complete guild server info", () => {
@@ -331,6 +344,9 @@ describe("Schema validation and tool builders", () => {
       expect(uRes.isError).toBe(true);
       const uText = (uRes.content as Array<{ text: string }>)[0]?.text ?? "";
       expect(JSON.parse(uText).error.code).toBe("user_token_missing");
+      expect(JSON.parse(uText).error.message).toContain("wclf_login");
+      expect(JSON.parse(uText).error.message).toContain("WCL_USER_TOKEN");
+      expect(JSON.parse(uText).error.hint).toContain("wclf_login");
       expect(gqlCalls).toBe(1);
 
       // wclf_graphql touching rateLimitData bypasses cache every time
@@ -353,6 +369,22 @@ describe("Schema validation and tool builders", () => {
       const mText = (mRes.content as Array<{ text: string }>)[0]?.text ?? "";
       expect(JSON.parse(mText).error.code).toBe("validation");
       expect(gqlCalls).toBe(3);
+
+      // After a runtime token swap the server reads the token through Upstream:
+      // status flips to configured and wclf_user current passes the local gate
+      // (the fixture handler returns no currentUser node, hence not_found).
+      upstream.setUserToken("LOGIN_SERVER_TOKEN");
+      const sAfter = await client.callTool({ name: "wclf_status", arguments: {} });
+      const sAfterText = (sAfter.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(sAfterText).user_token_configured).toBe(true);
+      const uAfter = await client.callTool({
+        name: "wclf_user",
+        arguments: { section: "current" },
+      });
+      expect(uAfter.isError).toBe(true);
+      const uAfterText = (uAfter.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(uAfterText).error.code).toBe("not_found");
+      expect(gqlCalls).toBe(4);
     } finally {
       await client.close();
       await server.close();

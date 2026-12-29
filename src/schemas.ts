@@ -202,6 +202,8 @@ export const StatusInputSchema = z.object({
   live: z.boolean().default(false),
 });
 
+export const LoginInputSchema = z.object({});
+
 export const ReportsInputSchema = z
   .object({
     guild_id: z.number().int().optional(),

@@ -4,19 +4,19 @@ export const FOREVER_RULESET_HINT =
   "Forever server_slug values are rulesets (pvp, normal, roleplay, roleplay-pvp) paired with region slugs US, EU, KR, TW, or CN — not traditional realm names.";
 
 export const PRIVATE_REPORT_HINT =
-  "Private, unlisted, or archived reports require WCL_USER_TOKEN (routed through /api/v2/user). Archived reports also require appropriate Warcraft Logs account access.";
+  "Private, unlisted, or archived reports require a user token from wclf_login or WCL_USER_TOKEN (routed through /api/v2/user). Archived reports also require appropriate Warcraft Logs account access.";
 
 export const USER_TOKEN_MISSING_HINT =
-  "Set WCL_USER_TOKEN (or pass --user-token) with an OAuth user access token to query /api/v2/user.";
+  "Run wclf_login to sign in in the browser, or set WCL_USER_TOKEN (or pass --user-token) with an OAuth user access token to query /api/v2/user.";
 
 export const USER_TOKEN_INVALID_HINT =
-  "The configured WCL_USER_TOKEN was rejected or expired. Supply a fresh OAuth user access token via WCL_USER_TOKEN or --user-token.";
+  "The active user token was rejected or expired. Run wclf_login to sign in again, or supply a fresh OAuth user access token via WCL_USER_TOKEN or --user-token.";
 
 export const DB_POINTS_HINT =
   "Warcraft Logs enforces a separate hourly Database-point cap (databaseLimitPerHour) for expensive queries such as rankings and report filtering. Check wclf_status with live: true for reset timing.";
 
 export const ONLY_USER_POINTS_HINT =
-  "This query used @onlySpendUserPoints, which requires an active WCL_USER_TOKEN with remaining bonus User Points. Omit only_spend_user_points to allow fallback to App points.";
+  "This query used @onlySpendUserPoints, which requires an active user token from wclf_login or WCL_USER_TOKEN with remaining bonus User Points. Omit only_spend_user_points to allow fallback to App points.";
 
 export const GRAPHQL_SCHEMA_HINT =
   "Use wclf_schema to inspect exact Forever GraphQL root fields, argument names, types, and enum values before retrying wclf_graphql.";
@@ -87,7 +87,7 @@ export function hintForNotFound(tool: string): string | undefined {
     case "wclf_gamedata":
       return "Verify the ID exists in Warcraft Logs Forever gameData.";
     case "wclf_user":
-      return "Verify the user ID exists or use section 'current' with WCL_USER_TOKEN.";
+      return "Verify the user ID exists or use section 'current' with a user token from wclf_login or WCL_USER_TOKEN.";
     default:
       return undefined;
   }

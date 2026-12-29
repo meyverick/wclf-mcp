@@ -8,6 +8,8 @@ date: 2026-12-21
 
 # ADR 0002: Memory-Only Tiered Cache and Optional User Token
 
+> Partially superseded by [ADR 0003: Browser Login for the User Token](0003-browser-login.md): its "no built-in browser login" stance no longer applies. The tiered cache and the configured-token routing below remain in force.
+
 ## Context
 
 Standard Warcraft Logs Forever API clients are capped at 1,000 App points/hour and 250 Database points/hour. Meanwhile, the server must remain a zero-state stdio executable like `foreverdb-mcp` and `wowf-mcp`, without embedding a local browser OAuth callback server or managing on-disk cache files.

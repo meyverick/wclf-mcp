@@ -2,6 +2,13 @@
 
 All notable changes to `wclf-mcp` are documented in this file.
 
+## Unreleased
+
+- Added `wclf_login` (15 tools now; the only tool not annotated read-only): opens the Warcraft Logs Forever authorization page in the default browser via a temporary loopback listener at `http://127.0.0.1:8765/callback`, and gives the running server a user token with no restart. One-time setup: register that exact redirect URI on the API client at https://forever.warcraftlogs.com/api/clients/. The token is kept in memory only — each new server process needs a new login, and sessions open at the same time each need their own — and any refresh token is ignored.
+- A slow login returns `status: "pending"`; calling `wclf_login` again checks the same attempt, which lasts 5 minutes. Denied logins, a busy port, and rejected exchanges return the new `login_failed` error code and leave the previous token unchanged.
+- `wclf_status` now also reports `user_token_source`, `user_token_expires_at`, and `login_pending`; missing/rejected-token errors and hints point to `wclf_login`. A stale configured `WCL_USER_TOKEN` should now be removed, as it otherwise keeps failing data calls until a login succeeds.
+- A rejected user token now reports `user_token_invalid` when Forever answers `/api/v2/user` with a JSON HTTP 404 (previously shown as `not_found`), without retry; HTML 404 edge pages are still retried once.
+
 ## 0.1.0 — 2026-12-21
 
 - Initial release of `wclf-mcp` (bin `wclf`), a Forever-only MCP server for Warcraft Logs GraphQL v2 (`https://forever.warcraftlogs.com`).

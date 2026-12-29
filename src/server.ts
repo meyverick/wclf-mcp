@@ -3,6 +3,7 @@ import { TOOL_DESCRIPTIONS } from "./descriptions.ts";
 import { jsonError, jsonOk, WclfError } from "./errors.ts";
 import { guardReadOnlyGraphQL } from "./graphql-guard.ts";
 import { USER_TOKEN_MISSING_HINT } from "./hints.ts";
+import { LoginManager } from "./login.ts";
 import {
   buildCharacterRequest,
   buildGameDataRequest,
@@ -23,6 +24,7 @@ import {
   GameDataInputSchema,
   GraphQLInputSchema,
   GuildInputSchema,
+  LoginInputSchema,
   ReportEventsInputSchema,
   ReportGraphInputSchema,
   ReportInputSchema,
@@ -39,6 +41,7 @@ import { SERVER_NAME, VERSION } from "./version.ts";
 
 export const TOOL_NAMES = [
   "wclf_status",
+  "wclf_login",
   "wclf_reports",
   "wclf_report",
   "wclf_report_table",
@@ -61,6 +64,14 @@ export const READ_ONLY_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
+/** wclf_login opens the user's browser, so it is not read-only: clients may ask before running it. */
+export const LOGIN_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+} as const;
+
 function wrap(upstream: Upstream, fn: () => Promise<unknown>) {
   return async () => {
     try {
@@ -72,7 +83,13 @@ function wrap(upstream: Upstream, fn: () => Promise<unknown>) {
   };
 }
 
-export function createServer(upstream: Upstream): McpServer {
+export function createServer(
+  upstream: Upstream,
+  loginManager: LoginManager = new LoginManager({
+    config: upstream.config,
+    onToken: upstream,
+  }),
+): McpServer {
   const server = new McpServer({
     name: SERVER_NAME,
     version: VERSION,
@@ -106,10 +123,33 @@ export function createServer(upstream: Upstream): McpServer {
           host: upstream.config.baseUrl,
           endpoint: upstream.effectiveEndpointPath,
           credentials_configured: Boolean(upstream.config.clientId && upstream.config.clientSecret),
-          user_token_configured: Boolean(upstream.config.userToken),
+          user_token_configured: Boolean(upstream.userToken),
+          user_token_source: upstream.userTokenSource,
+          user_token_expires_at: upstream.userTokenExpiresAt,
+          login_pending: loginManager.pending,
           rate_limit: upstream.lastRateLimit,
           cache: upstream.cacheStats,
         };
+      })(),
+  );
+
+  server.registerTool(
+    "wclf_login",
+    {
+      description: TOOL_DESCRIPTIONS.wclf_login,
+      inputSchema: LoginInputSchema.shape,
+      annotations: LOGIN_ANNOTATIONS,
+    },
+    (args) =>
+      wrap(upstream, async () => {
+        const checked = LoginInputSchema.safeParse(args ?? {});
+        if (!checked.success) {
+          throw new WclfError({
+            code: "validation",
+            message: checked.error.issues.map((i) => i.message).join("; "),
+          });
+        }
+        return loginManager.login();
       })(),
   );
 
@@ -329,10 +369,11 @@ export function createServer(upstream: Upstream): McpServer {
             message: checked.error.issues.map((i) => i.message).join("; "),
           });
         }
-        if (checked.data.section === "current" && !upstream.config.userToken) {
+        if (checked.data.section === "current" && !upstream.userToken) {
           throw new WclfError({
             code: "user_token_missing",
-            message: "WCL_USER_TOKEN is required to query userData.currentUser.",
+            message:
+              "No active user token to query userData.currentUser. Run wclf_login or set WCL_USER_TOKEN (or pass --user-token).",
             hint: USER_TOKEN_MISSING_HINT,
           });
         }

@@ -26,6 +26,24 @@ describe("TieredCache", () => {
     expect(cache.get("static-k").hit).toBe(false);
   });
 
+  test("clear() empties cached entries", () => {
+    const cache = new TieredCache();
+    cache.set("keep", { a: 1 }, "static");
+    cache.set("drop", { b: 2 }, "dynamic");
+    expect(cache.get("keep").hit).toBe(true);
+    expect(cache.stats().entries).toBe(2);
+
+    cache.clear();
+
+    expect(cache.stats().entries).toBe(0);
+    expect(cache.get("keep").hit).toBe(false);
+    expect(cache.get("drop").hit).toBe(false);
+    // Clearing an already-empty cache is a no-op, and new entries still work.
+    cache.clear();
+    cache.set("after", { c: 3 }, "static");
+    expect(cache.get("after")).toEqual({ hit: true, value: { c: 3 } });
+  });
+
   test("evicts oldest entry when bounded capacity is reached", () => {
     const cache = new TieredCache({ maxEntries: 2 });
     cache.set("k1", 1, "static");

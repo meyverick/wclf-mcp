@@ -46,6 +46,12 @@ Environment variables:
 Note: CLI flags override environment variables. Prefer environment variables so secrets
 are not visible in process listings.
 
+Browser login:
+  Call the wclf_login tool to open Warcraft Logs authorization in the default browser
+  and give this running server a user token (no restart, nothing stored). Before first
+  use, register http://127.0.0.1:8765/callback as a redirect URI on your API client at
+  https://forever.warcraftlogs.com/api/clients/.
+
 MCP client configuration example:
   {
     "mcpServers": {

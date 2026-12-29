@@ -134,6 +134,15 @@ export class TieredCache {
     this.bypasses += 1;
   }
 
+  /**
+   * Empties all cached responses (e.g. after the active user token changes,
+   * so no answer fetched under the previous token is served again).
+   * Report-completion tracking and cumulative hit/miss counters are retained.
+   */
+  clear(): void {
+    this.store.clear();
+  }
+
   recordReportState(code: string, endTime: number | undefined, hasInProgressFight: boolean): void {
     if (!code || typeof endTime !== "number" || !Number.isFinite(endTime)) return;
     const finished = !hasInProgressFight && this.now() - endTime > FINISHED_REPORT_AGE_MS;

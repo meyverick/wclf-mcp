@@ -10,9 +10,10 @@ An assistant without real combat logs can only talk about fights in the abstract
 
 ## Key Capabilities at a Glance
 
-- Fourteen read-only tools designed around real raid analysis: report searches, fight breakdowns, aggregated damage/healing/death/buff tables, paginated event streams, time-series graphs, fight rankings, character parses, guild rosters and attendance, world leaderboards, and static game data.
+- Fifteen tools in all: fourteen read-only tools designed around real raid analysis — report searches, fight breakdowns, aggregated damage/healing/death/buff tables, paginated event streams, time-series graphs, fight rankings, character parses, guild rosters and attendance, world leaderboards, and static game data — plus one sign-in tool, the only one that is not read-only.
+- Sign in once in your browser and keep going: when a private or unlisted log needs your own account, the helper opens Warcraft Logs in your default browser for you to approve. The running helper uses the new sign-in straight away, with no restart, and your assistant never sees the sign-in details themselves.
 - A guided escape hatch for everything else: a cached schema explorer and a read-only custom query tool let advanced assistants inspect any corner of the Warcraft Logs Forever GraphQL schema without guessing field names.
-- Public and private logs on your terms: works out of the box with standard Warcraft Logs API credentials for public logs. Supply your own optional user token and it automatically unlocks private or unlisted reports and uses your bonus user points first.
+- Public and private logs on your terms: works out of the box with standard Warcraft Logs API credentials for public logs. Sign in through the browser (or supply your own optional user token) and it automatically unlocks private or unlisted reports and uses your bonus user points first. A browser sign-in is kept only while that helper is running, so each new session asks you to sign in again — nothing about your sign-in is saved to disk.
 - Careful with your hourly quota: remembers static game data and finished fights in memory so repeated questions about the same raid cost zero extra points, tracks live App and Database point usage, and paces parallel requests safely.
 - Installs with one command on macOS, Linux, and Windows alike, with no companion database or background service. Bun is the only prerequisite.
 
@@ -24,7 +25,7 @@ An assistant without real combat logs can only talk about fights in the abstract
 
 ## Explore the Documentation
 
-The wiki carries everything practical: start at the [curriculum map](wiki/index.md), follow the quick setup in [Getting Started](wiki/01-getting-started.md), browse all fourteen tools in [Guides and Workflows](wiki/02-guides-and-workflows.md), or dive into [Architecture and Internals](wiki/03-architecture-and-internals.md).
+The wiki carries everything practical: start at the [curriculum map](wiki/index.md), follow the quick setup in [Getting Started](wiki/01-getting-started.md), browse all fifteen tools in [Guides and Workflows](wiki/02-guides-and-workflows.md), or dive into [Architecture and Internals](wiki/03-architecture-and-internals.md).
 
 The rendered wiki is published at https://github.com/meyverick/wclf-mcp/wiki
 
